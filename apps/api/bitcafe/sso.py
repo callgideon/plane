@@ -74,6 +74,8 @@ def _new_user(email, name):
 
 def person(email, name=""):
     """The Plane user for this email, created on first visit. None if the account may not sign in."""
+    if email.endswith("@" + AGENT_DOMAIN):
+        return None  # never created here: bitcafe_admin makes agents, with no password
     user = User.objects.filter(email=email).first()
     if user is None:
         try:

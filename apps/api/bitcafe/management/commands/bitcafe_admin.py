@@ -82,7 +82,9 @@ class Command(BaseCommand):
         owner = person(owner_email.strip().lower())
         if owner is None:
             raise CommandError(f"{owner_email} may not own a workspace (a bot, an agent or deactivated)")
-        ws, _ = Workspace.objects.get_or_create(slug=slug, defaults={"name": name, "owner": owner})
+        ws, _ = Workspace.objects.select_for_update().get_or_create(slug=slug, defaults={"name": name, "owner": owner})
+        if ws.owner_id != owner.id:
+            raise CommandError(f"workspace {slug} is owned by someone else: nothing changed")
         membership(WorkspaceMember, ADMIN, workspace=ws, member=owner)
         self.stderr.write(f"workspace {ws.slug}: owner {owner.email}")
 
@@ -120,6 +122,8 @@ class Command(BaseCommand):
             user.set_unusable_password()
             user.save()
             Profile.objects.create(user=user, is_onboarded=True, last_workspace_id=ws.id)
+        elif not user.is_active:
+            raise CommandError(f"{email} is deactivated: reactivate it in Plane first")
         elif user.has_usable_password() or Workspace.objects.filter(owner=user).exists():
             raise CommandError(f"{email} has a password or owns a workspace: not an agent account, left alone")
         membership(WorkspaceMember, MEMBER, workspace=ws, member=user)

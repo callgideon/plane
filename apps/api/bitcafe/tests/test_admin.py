@@ -114,6 +114,27 @@ def test_two_key_requests_for_one_agent_never_both_succeed():
 
 
 @pytest.mark.django_db
+def test_a_rerun_never_hands_a_workspace_to_someone_else_and_deactivated_agents_get_no_key(settings, monkeypatch):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    settings.WEB_URL = "https://plane.bitcafe.example"
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    with pytest.raises(CommandError):
+        admin("workspace", "bitcafe", "Bitcafe", "other@bitcafe.example")
+    assert not User.objects.filter(email="other@bitcafe.example").exists()
+    admin("agent", "bitcafe", "a")
+    User.objects.filter(email="a@agents.bitcafe.invalid").update(is_active=False)
+    with pytest.raises(CommandError):
+        admin("agent", "bitcafe", "a", "--token")
+    assert not APIToken.objects.exists()
+    # a gate visit for an agent address never makes the account, so provisioning it later still works
+    monkeypatch.setenv("BITCAFE_GATE_SECRET", "s" * 32)
+    gate = {"HTTP_X_BITCAFE_GATE": "s" * 32, "HTTP_REMOTE_EMAIL": "b@agents.bitcafe.invalid"}
+    assert APIClient().get("/api/users/me/", **gate).status_code == 403
+    assert not User.objects.filter(email="b@agents.bitcafe.invalid").exists()
+    assert admin("agent", "bitcafe", "b", "--token")[0].strip()
+
+
+@pytest.mark.django_db
 def test_refusals():
     with pytest.raises(CommandError):
         admin("project", "nope", "WB", "x")
