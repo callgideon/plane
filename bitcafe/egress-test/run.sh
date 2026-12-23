@@ -116,28 +116,20 @@ crawl_work_item_link_title('00000000-0000-0000-0000-000000000000', 'https://exam
 "
 $C restart api worker beat-worker
 healthy
-# The same paths queued through the broker, so the worker runs them too. A task counts only once it has
-# completed: the worker's own per-task total (inspect stats), which goes up when a task finishes, not when
-# it is received. Plane's logging drops celery's own "succeeded" lines.
-completed() {
-  $C exec -T worker celery -A plane inspect stats -j -t 10 2>/dev/null \
-    | python3 -c 'import json, sys; d = json.load(sys.stdin); print(next(iter(d.values()))["total"].get(sys.argv[1], 0))' "$1"
+# The same paths queued through the broker, so the worker runs them too. A task counts only on the worker's
+# task-succeeded event for that task's own id (await_task.py; Plane has no result backend, and worker stats
+# count a task when it is accepted, not when it finishes).
+run_task() {  # run_task <task name> <args as JSON> [timeout s]
+  $C exec -T worker python - "$1" "$2" "${3:-120}" < await_task.py  # run.sh works from its own folder
 }
-run_task() {  # run_task <task name> [celery call args]: queue it, then wait up to 120 s for it to complete
-  local name=$1 before n
-  shift
-  before=$(completed "$name") || fail "the worker's stats did not answer"
-  $C exec -T worker celery -A plane call "$name" "$@" >/dev/null
-  for _ in $(seq 60); do
-    n=$(completed "$name") || n=$before
-    [ "$n" -gt "$before" ] && return 0
-    sleep 2
-  done
-  $C logs worker | tail -40; fail "queued $name did not complete"
-}
-run_task plane.license.bgtasks.telemetry_metrics.push_instance_metrics
+# the waiter is not blind: a real task the worker accepts but that fails (wrong arguments) must not count,
+# and its task-failed event must be seen (so events do reach the waiter)
+out=$(run_task plane.bgtasks.work_item_link_task.crawl_work_item_link_title '[]' 60) \
+  && fail "a failing task counted as succeeded: the task waiter is blind"
+case $out in *task-failed*) ;; *) fail "the waiter saw no task-failed for a failing task: $out" ;; esac
+run_task plane.license.bgtasks.telemetry_metrics.push_instance_metrics '[]' || fail "queued push_instance_metrics did not succeed"
 run_task plane.bgtasks.work_item_link_task.crawl_work_item_link_title \
-  --args='["00000000-0000-0000-0000-000000000000", "https://example.com/"]'
+  '["00000000-0000-0000-0000-000000000000", "https://example.com/"]' || fail "queued crawl_work_item_link_title did not succeed"
 sleep 20
 healthy  # again at the end: a worker or beat that died during the run fails it
 
