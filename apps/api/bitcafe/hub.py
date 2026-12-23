@@ -18,6 +18,7 @@ import re
 import urllib.parse
 
 SPACE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+KEY = re.compile(r"[A-Za-z0-9._~+/=-]{16,512}")  # one hub2 key on one line: nothing else may reach a header
 TIMEOUT_S = 10
 WRITE_TIMEOUT_S = 30  # a write cut short may still land: wait longer, and a retry carries the same idem
 MAX_ANSWER = 4 * 1024 * 1024
@@ -31,6 +32,11 @@ class HubError(Exception):
 
 def in_space(field):
     return lambda row, space: row.get(field) == space
+
+
+def not_other(row, space):
+    """Rows of an answer the hub scopes itself: drop any that names another space."""
+    return row.get("space", space) == space
 
 
 def keep(field, test):
@@ -49,9 +55,17 @@ OPS = {
     "answer": (True, ("ask", "text", "option", "idem"), None),
     "channel_list": (False, ("limit", "cursor"), keep("channels", in_space("space"))),
     "channel_create": (True, ("name", "title"), None),
-    "thread_posts": (False, ("thread", "channel", "task", "before", "after", "cursor", "limit"), None),
-    "channel_read": (False, ("thread", "channel", "task", "before", "after", "cursor", "limit"), None),
-    "channel_members": (False, ("thread", "channel", "limit", "cursor"), None),
+    "thread_posts": (
+        False,
+        ("thread", "channel", "task", "before", "after", "cursor", "limit"),
+        keep("posts", not_other),
+    ),
+    "channel_read": (
+        False,
+        ("thread", "channel", "task", "before", "after", "cursor", "limit"),
+        keep("posts", not_other),
+    ),
+    "channel_members": (False, ("thread", "channel", "limit", "cursor"), keep("members", not_other)),
     "channel_post": (True, ("thread", "channel", "text", "due_s", "idem"), None),
     "thread_reply": (True, ("post", "thread", "task", "text", "due_s", "idem"), None),
     "chat_edit": (True, ("post", "text"), None),
@@ -101,10 +115,12 @@ def post(op, args, token, timeout):
         conn.request("POST", f"{url.path.rstrip('/')}/v1/{op}", body=body, headers=headers)
         r = conn.getresponse()
         raw = r.read(MAX_ANSWER + 1)
-    except (OSError, http.client.HTTPException):
+    except (OSError, ValueError, http.client.HTTPException):
         raise HubError(502, "hub", "hub2 did not answer") from None
     finally:
         conn.close()
+    if token.encode() in raw:  # never hand the key to the page, whatever the hub put in its answer
+        raise HubError(502, "hub", "hub2's answer carried your key: not passed on")
     try:
         data = json.loads(raw) if len(raw) <= MAX_ANSWER else None
     except ValueError:
@@ -134,6 +150,8 @@ def call(email, op, args):
         out["space"] = space
     with open(me["keyFile"], encoding="utf-8") as f:
         token = f.read().strip()
+    if not KEY.fullmatch(token):
+        raise HubError(503, "hub_key", "your hub key file here is not one key on one line")
     data = post(op, out, token, WRITE_TIMEOUT_S if writes else TIMEOUT_S)
     if op in SPACE_IN_ANSWER:
         named = (data.get("thread") or {}).get("space") if op != "channel_members" else data.get("space")

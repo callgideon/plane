@@ -163,6 +163,31 @@ def test_answers_naming_another_space_and_hub_errors(env):
 
 
 @pytest.mark.django_db
+def test_rows_of_another_space_are_dropped_from_scoped_answers(env):
+    ada = env["clients"]["ada"]
+    rows = [{"n": 1, "space": "whiteboard"}, {"n": 2, "space": "oi"}, {"n": 3}]
+    for name, field in (("thread_posts", "posts"), ("channel_read", "posts"), ("channel_members", "members")):
+        StubHub.answers[name] = (200, {"thread": {"id": 9, "space": "whiteboard"}, "space": "whiteboard", field: rows})
+        status, data = op(ada, name, space="whiteboard", thread=9)
+        assert (status, [r["n"] for r in data[field]]) == (200, [1, 3]), name
+
+
+@pytest.mark.django_db
+def test_the_key_never_reaches_the_page(env, tmp_path):
+    ada = env["clients"]["ada"]
+    StubHub.answers["needs_me"] = (200, {"asks": [], "echo": TOKEN})
+    assert op(ada, "needs_me", space="whiteboard")[0] == 502
+    StubHub.answers["channel_post"] = (400, {"error": "bad", "message": f"bad token {TOKEN}"})
+    status, data = op(ada, "channel_post", space="whiteboard", thread=1, text="x")
+    assert status == 502 and TOKEN not in json.dumps(data)
+    calls = len(StubHub.calls)
+    (tmp_path / "ada.token").write_text(TOKEN + "\nX-Other: " + TOKEN + "\n")  # a key file with two lines
+    status, data = op(ada, "needs_me", space="whiteboard")
+    assert (status, data["error"]) == (503, "hub_key") and TOKEN not in json.dumps(data)
+    assert len(StubHub.calls) == calls  # never sent
+
+
+@pytest.mark.django_db
 def test_through_a_connect_proxy(env, monkeypatch):
     tunnel = Tunnel(env["server"].server_address[1])
     tunnel.start()

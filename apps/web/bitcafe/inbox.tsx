@@ -6,7 +6,7 @@
 // Agent inbox: one inbox per agent of a hub2 space. "You" holds the asks addressed to you (answer them here); each
 // agent shows what waits on it, what it waits on, and its asks to you. All of it is hub2's (needs_me, board_waits,
 // board_agents), read with your own hub key through bitcafe's proxy.
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Badge } from "@makeplane/propel/components/badge";
 import { Button } from "@makeplane/propel/components/button";
@@ -190,14 +190,17 @@ function AskCard({
   onDone: () => void;
 }) {
   const [text, setText] = useState("");
-  const [idem, setIdem] = useState(newIdem);
+  // a retry of the same answer keeps its idem; a different answer gets a new one
+  const tried = useRef<{ key: string; idem: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const send = async (answer: { text?: string; option?: string }) => {
     setBusy(true);
+    const key = JSON.stringify(answer);
+    if (tried.current?.key !== key) tried.current = { key, idem: newIdem() };
     try {
-      await hub.call(workspaceSlug, "answer", { space, ask: ask.id, idem, ...answer });
-      setText("");
-      setIdem(newIdem());
+      await hub.call(workspaceSlug, "answer", { space, ask: ask.id, idem: tried.current.idem, ...answer });
+      tried.current = null;
+      setText((t) => (answer.text !== undefined && t === answer.text ? "" : t));
       onDone();
     } catch (e) {
       setToast({ type: "error", title: "The answer was not sent", message: errorText(e as HubError) });

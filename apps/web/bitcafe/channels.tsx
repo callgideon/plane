@@ -498,7 +498,8 @@ function Composer(props: {
   onSent: () => void;
 }) {
   const [text, setText] = useState("");
-  const [idem, setIdem] = useState(newIdem);
+  // a retry of the same text keeps its idem (it lands once); changed text is a new message with a new one
+  const tried = useRef<{ text: string; idem: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const members = useHub<{ members: { id: string }[] }>(
     props.workspaceSlug,
@@ -520,10 +521,12 @@ function Composer(props: {
   const submit = async () => {
     if (!text.trim() || busy) return;
     setBusy(true);
+    const sent = text;
+    if (tried.current?.text !== sent) tried.current = { text: sent, idem: newIdem() };
     try {
-      await props.send(text, idem);
-      setText("");
-      setIdem(newIdem());
+      await props.send(sent, tried.current.idem);
+      tried.current = null;
+      setText((t) => (t === sent ? "" : t)); // keep anything typed while it was sending
       props.onSent();
     } catch (e) {
       setToast({ type: "error", title: "The message was not sent", message: errorText(e as HubError) });
