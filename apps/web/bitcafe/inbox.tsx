@@ -22,7 +22,7 @@ const ME = "";
 export default function AgentInboxPage() {
   const { workspaceSlug = "" } = useParams();
   return (
-    <HubPage title="Agent inbox" icon={<InboxOutline className="h-4 w-4 text-tertiary" />}>
+    <HubPage title="Agent inbox">
       <WithSpaces workspaceSlug={workspaceSlug}>
         {(spaces) => <Inbox workspaceSlug={workspaceSlug} spaces={spaces} />}
       </WithSpaces>

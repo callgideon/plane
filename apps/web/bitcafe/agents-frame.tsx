@@ -10,6 +10,7 @@
 import { useEffect, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams, usePathname } from "next/navigation";
+import { PageHead } from "@/components/core/page-title";
 import { AppSidebarToggleButton } from "@/components/sidebar/sidebar-toggle-button";
 import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { usePowerK } from "@/hooks/store/use-power-k";
@@ -43,16 +44,61 @@ export function BitcafeFrame(props: { src: string; title: string; className?: st
   );
 }
 
-/** Agents and Accounts have no page header, so with the sidebar collapsed (and always below 768px) this is the way back. */
+/**
+ * The pages with no header (Agents, Accounts, Alerts, Agent inbox, Channels) bring a collapsed sidebar back with
+ * this tab on the left edge, centred: clear of a framed page's own top-left and bottom-left controls.
+ */
 export const CollapsedSidebarToggle = observer(function CollapsedSidebarToggle() {
   const { sidebarCollapsed } = useAppTheme();
   if (!sidebarCollapsed) return null;
   return (
-    <div className="absolute top-1.5 left-1.5 z-20 rounded-md border border-subtle bg-surface-1 shadow-raised-100">
+    <div className="absolute top-1/2 left-0 z-20 -translate-y-1/2 rounded-r-md border border-l-0 border-subtle bg-surface-1 opacity-70 shadow-raised-100 transition-opacity hover:opacity-100">
       <AppSidebarToggleButton />
     </div>
   );
 });
+
+const ASIDE = "bitcafe_sidebar_aside";
+
+/**
+ * T3 has its own thread list, so on the way into Agents Plane's sidebar steps aside once (it can be reopened
+ * there at will), and on the way out it comes back if it is still the one we closed. A session flag carries
+ * that across a reload on Agents. Below 768px Plane keeps the sidebar closed itself, so nothing reopens it.
+ */
+export function useSidebarAsideOnAgents() {
+  const theme = useAppTheme();
+  useEffect(() => {
+    const collapsed = theme.sidebarCollapsed ?? localStorage.getItem("app_sidebar_collapsed") === "true";
+    if (!collapsed) {
+      theme.toggleSidebar(true);
+      sessionStorage.setItem(ASIDE, "1");
+    }
+    return () => {
+      if (sessionStorage.getItem(ASIDE) !== "1") return;
+      sessionStorage.removeItem(ASIDE);
+      if (theme.sidebarCollapsed && window.innerWidth >= 768) theme.toggleSidebar(false);
+    };
+  }, [theme]);
+}
+
+/** A page that is one framed Bitcafe app path (Accounts, Alerts), full-bleed. */
+export function FramedAppPage(props: { title: string; path: string }) {
+  const origin = appOrigin();
+  return (
+    <>
+      <PageHead title={props.title} />
+      <CollapsedSidebarToggle />
+      {origin ? (
+        <BitcafeFrame src={`${origin}${props.path}`} title={props.title} />
+      ) : (
+        <Problem
+          title={`${props.title} is not available here`}
+          description="This page must be served at plane.<your domain>."
+        />
+      )}
+    </>
+  );
+}
 
 export const BitcafeAgentsFrame = observer(function BitcafeAgentsFrame() {
   const { workspaceSlug } = useParams();

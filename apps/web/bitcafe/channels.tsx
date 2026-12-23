@@ -21,7 +21,7 @@ import { hub, newIdem, timeAgo, useHub } from "./hub";
 export default function ChannelsPage() {
   const { workspaceSlug = "" } = useParams();
   return (
-    <HubPage title="Channels" icon={<HashOutline className="h-4 w-4 text-tertiary" />}>
+    <HubPage title="Channels">
       <WithSpaces workspaceSlug={workspaceSlug}>
         {(spaces) => <Channels workspaceSlug={workspaceSlug} spaces={spaces} />}
       </WithSpaces>
@@ -65,7 +65,7 @@ function Channels({ workspaceSlug, spaces }: { workspaceSlug: string; spaces: st
     <>
       <aside className="flex w-64 flex-shrink-0 flex-col overflow-hidden border-r border-subtle bg-surface-1">
         <SpaceTabs spaces={spaces} value={space} onChange={(s) => set({ space: s, thread: null, post: null })} />
-        <div className="px-3 pt-3">
+        <div className="flex px-3 pt-3">
           <Input
             size="md"
             value={typed}
@@ -80,7 +80,8 @@ function Channels({ workspaceSlug, spaces }: { workspaceSlug: string; spaces: st
                 setQuery("");
               }
             }}
-            placeholder={`Search ${space} (Enter)`}
+            placeholder="Search messages…"
+            title="Enter searches, Escape clears"
             aria-label="Search messages"
           />
         </div>
@@ -657,7 +658,7 @@ function Composer(props: {
     }
   };
   return (
-    <div className="border-t border-subtle px-4 py-3">
+    <div className="px-4 pt-2 pb-3">
       {matches.length ? (
         <div className="mb-2 flex flex-wrap gap-1">
           {matches.map((id) => (
@@ -672,7 +673,7 @@ function Composer(props: {
           ))}
         </div>
       ) : null}
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 rounded-lg border border-subtle bg-surface-2 p-1.5 focus-within:border-strong">
         <div className="min-w-0 flex-1">
           <TextArea
             surface="field"
@@ -691,14 +692,14 @@ function Composer(props: {
         </div>
         <Button
           stretch="auto"
-          size="md"
+          size="sm"
           variant="primary"
           label="Send"
           disabled={busy || !text.trim()}
           onClick={() => void submit()}
         />
       </div>
-      <div className="mt-1 text-caption-sm-regular text-tertiary">
+      <div className="mt-1 px-1 text-caption-sm-regular text-tertiary">
         An @mention asks that member, due in 4 hours; nobody else is woken.
       </div>
     </div>

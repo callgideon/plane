@@ -4,12 +4,14 @@
  */
 
 // The top of the workspace sidebar, above Home (one seam line in sidebar-menu-items.tsx): Agents for every member,
-// then Agent inbox and Channels only for a person with a hub2 key set up here.
+// then Agent inbox and Channels only for a person with a hub2 key set up here. The brand pass also puts
+// BitcafeSidebarBrand in place of the sidebar's "Projects" title and drops Stickies, Drafts and the Workspace group.
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { ListItem, ListItemLabel } from "@makeplane/propel/components/list";
 import { ListItemLink } from "@makeplane/propel/elements/list";
 import { AiStar1Outline, HashOutline, InboxOutline } from "@makeplane/propel/icons";
+import { PlaneLogo } from "@plane/blocks/icons";
 import { useHubSpaces } from "./hub";
 
 const AGENTS = { path: "agents", label: "Agents", Icon: AiStar1Outline };
@@ -43,5 +45,15 @@ export function BitcafeSidebarItems() {
         );
       })}
     </>
+  );
+}
+
+/** The sidebar's title: the Bitcafe mark (the brand pass makes PlaneLogo ours) and wordmark. */
+export function BitcafeSidebarBrand() {
+  return (
+    <span className="flex items-center gap-2">
+      <PlaneLogo width={20} height={20} />
+      <span className="text-body-md-semibold tracking-tight text-primary">bitcafe</span>
+    </span>
   );
 }

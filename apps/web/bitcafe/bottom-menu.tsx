@@ -4,7 +4,7 @@
  */
 
 // The sidebar's bottom-left menu, in place of Plane's top bar (apply.mjs mounts it in the sidebar footer and drops
-// the top bar, no seam): search, notifications, workspace switcher, accounts & providers, dark | light, and the
+// the top bar, no seam): search, notifications, workspace switcher, accounts & providers, alerts, dark | light, and the
 // user menu. Plane's own workspace and user menus sit inside it, so switching and sign-out stay Plane's.
 // The panel stays mounted while closed: an item in one of those nested menus is clicked after our outside-click
 // has already closed the panel, and unmounting would drop that click.
@@ -14,7 +14,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useTheme } from "next-themes";
 import { Avatar } from "@makeplane/propel/components/avatar";
-import { ChevronUpOutline, InboxOutline, KeyOutline, SearchOutline } from "@makeplane/propel/icons";
+import { AlertCircleOutline, ChevronUpOutline, InboxOutline, KeyOutline, SearchOutline } from "@makeplane/propel/icons";
 import { useOutsideClickDetector } from "@plane/hooks";
 import { cn, getFileURL } from "@plane/utils";
 import { UserMenuRoot } from "@/components/workspace/sidebar/user-menu-root";
@@ -86,6 +86,10 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
         <Link href={`/${slug}/accounts`} className={ROW} onClick={close}>
           <KeyOutline className="size-4 flex-shrink-0" />
           <span>Accounts &amp; providers</span>
+        </Link>
+        <Link href={`/${slug}/alerts`} className={ROW} onClick={close}>
+          <AlertCircleOutline className="size-4 flex-shrink-0" />
+          <span>Alerts</span>
         </Link>
         <div className="my-1 border-t border-(--neutral-500)" />
         <div className="flex items-center px-1">

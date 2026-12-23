@@ -1245,6 +1245,34 @@
       "find": "const KEPT_MOUNTED = false;",
       "replace": "const KEPT_MOUNTED = true;",
       "afterCheck": "const KEPT_MOUNTED = true;"
+    },
+    {
+      "id": "web-sidebar-brand-import",
+      "file": "apps/web/components/sidebar/sidebar-wrapper.tsx",
+      "find": "import \\{ BitcafeBottomMenu \\} from \"@/bitcafe/bottom-menu\";\\n(?!import \\{ BitcafeSidebarBrand \\})",
+      "replace": "import { BitcafeBottomMenu } from \"@/bitcafe/bottom-menu\";\nimport { BitcafeSidebarBrand } from \"@/bitcafe/sidebar\";\n",
+      "afterCheck": "import { BitcafeSidebarBrand } from \"@/bitcafe/sidebar\";"
+    },
+    {
+      "id": "web-sidebar-brand",
+      "file": "apps/web/components/sidebar/sidebar-wrapper.tsx",
+      "find": "(?<!: )<span className=\"text-body-md-medium text-primary\">\\{title\\}</span>",
+      "replace": "{title === \"Projects\" ? <BitcafeSidebarBrand /> : <span className=\"text-body-md-medium text-primary\">{title}</span>}",
+      "afterCheck": "<BitcafeSidebarBrand />"
+    },
+    {
+      "id": "web-sidebar-no-stickies-drafts",
+      "file": "apps/web/components/workspace/sidebar/sidebar-menu-items.tsx",
+      "find": "return \\[\\.\\.\\.items, \\.\\.\\.personalItems\\];",
+      "replace": "return [...items, ...personalItems.filter((i) => i.key !== \"stickies\" && i.key !== \"drafts\")];",
+      "afterCheck": "i.key !== \"stickies\" && i.key !== \"drafts\""
+    },
+    {
+      "id": "web-sidebar-no-workspace-menu",
+      "file": "apps/web/components/workspace/sidebar/sidebar-menu-items.tsx",
+      "find": "\\n *<Collapsible\\n *placement=\"sidebar\"[\\s\\S]*?</Collapsible>",
+      "replace": "",
+      "afterCheck": "!<Collapsible"
     }
   ],
   "sourceLineRules": [
