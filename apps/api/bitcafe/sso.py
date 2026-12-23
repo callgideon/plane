@@ -10,7 +10,7 @@ both headers. Without BITCAFE_GATE_SECRET this middleware does nothing.
 
 A GET or HEAD from the gate signs the person in (creating the Plane user on first visit, as a member of
 BITCAFE_WORKSPACE_SLUG's workspace). A session that names someone else is signed out on any method.
-Bots, deactivated accounts and requests with no person are refused.
+Bots, agents, deactivated accounts and requests with no person are refused.
 """
 
 import hmac
@@ -31,6 +31,7 @@ EMAIL_HEADER = "HTTP_REMOTE_EMAIL"
 NAME_HEADER = "HTTP_REMOTE_NAME"
 MEMBER = 15
 EMAIL_MAX = User._meta.get_field("email").max_length
+AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 
 
 def gate_email(request):
@@ -49,7 +50,7 @@ def gate_email(request):
 
 
 def may_sign_in(user):
-    return user.is_active and not user.is_bot
+    return user.is_active and not user.is_bot and not user.email.endswith("@" + AGENT_DOMAIN)
 
 
 def _new_user(email, name):
@@ -64,15 +65,23 @@ def _new_user(email, name):
     workspace = Workspace.objects.filter(slug=slug).first() if slug else None
     if workspace:
         WorkspaceMember.objects.create(workspace=workspace, member=user, role=MEMBER)
-        profile.is_onboarded = True
-        profile.last_workspace_id = workspace.id
-        profile.onboarding_step = dict.fromkeys(profile.onboarding_step, True)
+        onboard(profile, workspace)
     profile.save()
     return user
 
 
+def onboard(profile, workspace):
+    """Skip Plane's onboarding: the person lands in the workspace (the caller saves the profile)."""
+    profile.is_onboarded = True
+    profile.last_workspace_id = workspace.id
+    profile.onboarding_step = dict.fromkeys(profile.onboarding_step, True)
+
+
 def person(email, name=""):
     """The Plane user for this email, created on first visit. None if the account may not sign in."""
+    email = email.strip().lower()
+    if email.endswith("@" + AGENT_DOMAIN):
+        return None  # never created here: bitcafe_admin makes agents, with no password
     user = User.objects.filter(email=email).first()
     if user is None:
         try:
