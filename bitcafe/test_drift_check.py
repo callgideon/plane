@@ -12,7 +12,7 @@ CHECK = Path(__file__).resolve().parent / "drift_check.py"
 SEAMS = "| File | Lines | Why |\n|---|---|---|\n| `seam.txt` | 2 | test |\n"
 
 
-def run(change, seams=SEAMS):
+def run(change, seams=SEAMS, base_ahead=False):
     with tempfile.TemporaryDirectory() as d:
         git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)  # noqa: E731
         git("init", "-q")
@@ -31,6 +31,12 @@ def run(change, seams=SEAMS):
         change(root)
         git("add", "-A")
         git("commit", "-qm", "ours")
+        if base_ahead:  # a later upstream commit, tagged as BASE but never merged
+            git("checkout", "-q", "-b", "up", "base/t")
+            (root / "seam.txt").write_text("upstream\n")
+            git("commit", "-qam", "upstream")
+            git("tag", "-f", "base/t")
+            git("checkout", "-q", "-")
         return subprocess.run([sys.executable, CHECK], cwd=d, capture_output=True, text=True).returncode
 
 
@@ -48,5 +54,7 @@ cases = {
     "new upstream-looking file": (lambda root: [write("seam.txt", "a\nB\nc\n")(root), write("new.txt", "n\n")(root)], 1),
 }
 failed = [name for name, (change, want) in cases.items() if run(change) != want]
-print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases)} drift cases")
+if run(write("seam.txt", "a\nB\nc\n"), base_ahead=True) != 1:
+    failed.append("BASE ahead of HEAD, never merged")
+print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases) + 1} drift cases")
 sys.exit(1 if failed else 0)

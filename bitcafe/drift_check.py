@@ -18,7 +18,10 @@ for line in Path("bitcafe/SEAMS.md").read_text().splitlines():
         budget[m[1]] = int(m[2])
 
 ours = re.compile(r"(^|/)bitcafe/|^\.github/workflows/bitcafe[^/]*\.yml$")
-out = subprocess.run(["git", "diff", "--numstat", "--no-renames", f"{base}...HEAD"], check=True,
+# BASE must be merged: a tag moved ahead without merging its release would make every upstream file look ours.
+if subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"]).returncode != 0:
+    sys.exit(f"{base} (bitcafe/BASE) is not an ancestor of HEAD: merge that release before moving BASE")
+out = subprocess.run(["git", "diff", "--numstat", "--no-renames", base, "HEAD"], check=True,
                      capture_output=True, text=True).stdout
 bad = []
 for row in out.splitlines():
