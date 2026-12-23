@@ -1,0 +1,80 @@
+/*
+ * Copyright (c) 2026-present Cambria Research and contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Bitcafe Neutral Obsidian: the same palette as the /app shell (gate/brand/brand.css) and T3's bitcafe theme.
+ * Propel declares its tokens inside @layer base / @layer theme; these rules are unlayered, so they win
+ * without !important. Only the base ramps and fonts change: every semantic token (surfaces, borders, text,
+ * accents) is built from them, so the sidebar (surface-1 = #131417 dark), hairlines (border-subtle = #23262d)
+ * and accents follow. A custom theme sets its ramps inline on <html> and still wins over this file.
+ * apply.mjs imports it into apps/web; space and admin get a copy (rules.json "assets").
+ */
+
+:is(:root, :host) {
+  --font-heading: "Inter Variable", "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Inter Variable", "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-code: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* light (also the base before a theme lands) */
+  --neutral-white: #ffffff;
+  --neutral-100: #f7f8fa;
+  --neutral-200: #eff1f5;
+  --neutral-300: #e5e8ef;
+  --neutral-400: #e2e5ec;
+  --neutral-500: #cfd4df;
+  --neutral-600: #b8bfcc;
+  --neutral-700: #9aa2b1;
+  --neutral-800: #8b93a1;
+  --neutral-900: #5c6370;
+  --neutral-1000: #434955;
+  --neutral-1100: #2a2f38;
+  --neutral-1200: #111318;
+  --neutral-black: #0c0d0f;
+
+  --brand-default: #3b63e6;
+  --brand-50: #f5f8ff;
+  --brand-100: #eef3ff;
+  --brand-200: #e8eeff;
+  --brand-300: #d5e0ff;
+  --brand-400: #b4c8ff;
+  --brand-500: #8aa5f7;
+  --brand-600: #6585ee;
+  --brand-700: #3b63e6;
+  --brand-800: #2f54d4;
+  --brand-900: #2545b8;
+  --brand-1000: #1d3694;
+  --brand-1100: #172b75;
+  --brand-1200: #10205a;
+}
+
+:is(:root, :host)[data-theme*="dark"] {
+  --neutral-black: #0c0d0f;
+  --neutral-100: #131417;
+  --neutral-200: #1a1c20;
+  --neutral-300: #22252b;
+  --neutral-400: #23262d;
+  --neutral-500: #2f333d;
+  --neutral-600: #3c414d;
+  --neutral-700: #4d5362;
+  --neutral-800: #6b7280;
+  --neutral-900: #9aa0ab;
+  --neutral-1000: #b8bec8;
+  --neutral-1100: #d6dae2;
+  --neutral-1200: #f2f3f5;
+  --neutral-white: #ffffff;
+
+  --brand-default: #5e81f4;
+  --brand-50: #111524;
+  --brand-100: #151b30;
+  --brand-200: #1b2442;
+  --brand-300: #263566;
+  --brand-400: #364b91;
+  --brand-500: #4b69cc;
+  --brand-600: #5e81f4;
+  --brand-700: #7292f6;
+  --brand-800: #4c70e8;
+  --brand-900: #9bb3f9;
+  --brand-1000: #c0d0fb;
+  --brand-1100: #dde6fd;
+  --brand-1200: #f0f4ff;
+}

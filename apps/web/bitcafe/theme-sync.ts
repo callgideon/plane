@@ -1,0 +1,86 @@
+/**
+ * Copyright (c) 2026-present Cambria Research and contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+// The Bitcafe /app shell drives light/dark: on load and on every toggle it posts { type: "bitcafe:theme", mode }
+// to this frame, pinned to our origin. We take it only from our own parent window at app.<our parent domain>
+// (plane.bitcafe.si -> https://app.bitcafe.si), then set next-themes' stored theme and tell it through a storage
+// event, the way it hears another tab. Framed, the shell's mode also wins over the one-time profile theme sync.
+// apply.mjs imports this file in app/entry.client.tsx (no upstream seam). First run defaults to dark through
+// root.tsx's defaultTheme (also apply.mjs), so the dark shell never flashes white.
+
+export type Mode = "light" | "dark";
+
+const THEME_KEY = "theme"; // next-themes' storageKey (its default; Plane does not change it)
+const SHELL_KEY = "bitcafe:shell-theme";
+
+/** The only origin we take theme messages from: app.<our host minus its first label>, over https. */
+export function shellOrigin(hostname: string): string | null {
+  const labels = hostname.toLowerCase().split(".");
+  if (labels.length < 3 || labels.some((l) => !/^[a-z0-9-]+$/.test(l)) || !/[a-z]/.test(labels.at(-1) ?? "")) {
+    return null; // an IP address or a name too short to have a sibling app. host
+  }
+  return `https://app.${labels.slice(1).join(".")}`;
+}
+
+/** The mode in a message, or null when the message is not for us. */
+export function messageMode(
+  event: { origin: string; source: unknown; data: unknown },
+  expectedOrigin: string | null,
+  parent: unknown
+): Mode | null {
+  if (!expectedOrigin || event.origin !== expectedOrigin || event.source !== parent) return null;
+  const data = event.data as { type?: unknown; mode?: unknown } | null;
+  if (!data || typeof data !== "object" || data.type !== "bitcafe:theme") return null;
+  return data.mode === "light" || data.mode === "dark" ? data.mode : null;
+}
+
+/** Whether the theme on <html> must change to follow the shell; contrast variants and a custom theme stay. */
+export function needsChange(current: string | undefined, mode: Mode): boolean {
+  if (current === "custom") return false;
+  return !(current ?? "").includes(mode);
+}
+
+export function startThemeSync(win: Window): void {
+  if (win.parent === win) return; // not framed: Plane's own theme setting rules
+  const expected = shellOrigin(win.location.hostname);
+  if (!expected) return;
+  const root = win.document.documentElement;
+  let mode: Mode | null = null;
+  try {
+    const saved = win.localStorage.getItem(SHELL_KEY);
+    if (saved === "light" || saved === "dark") mode = saved;
+  } catch {
+    // storage blocked (third-party frame): the in-memory mode still applies
+  }
+
+  const apply = () => {
+    if (!mode || !needsChange(root.dataset.theme, mode)) return;
+    try {
+      win.localStorage.setItem(THEME_KEY, mode);
+    } catch {
+      // storage blocked (third-party frame): the in-memory mode still applies
+    }
+    win.dispatchEvent(new StorageEvent("storage", { key: THEME_KEY, newValue: mode }));
+    root.dataset.theme = mode;
+    root.style.colorScheme = mode;
+  };
+
+  win.addEventListener("message", (event) => {
+    const next = messageMode(event, expected, win.parent);
+    if (!next) return;
+    mode = next;
+    try {
+      win.localStorage.setItem(SHELL_KEY, next);
+    } catch {
+      // storage blocked (third-party frame): the in-memory mode still applies
+    }
+    apply();
+  });
+  // the profile sync (store-wrapper) or a theme picked in settings would otherwise undo the shell's choice
+  new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  apply();
+}
+
+if (typeof window !== "undefined") startThemeSync(window);

@@ -200,6 +200,27 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
       assert.doesNotMatch(rootTsx, /plane\.so|planepowers/, rel);
     }
 
+    // Obsidian theme: tokens imported in all three apps, theme sync mounted client-side, dark by default
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/styles/globals.css"), "utf8"),
+      /@import "\.\.\/bitcafe\/theme\.css";/
+    );
+    for (const app of ["space", "admin"]) {
+      assert.match(
+        fs.readFileSync(path.join(tmpDir, `apps/${app}/styles/globals.css`), "utf8"),
+        /@import "\.\/bitcafe-theme\.css";/
+      );
+      assert.ok(fs.existsSync(path.join(tmpDir, `apps/${app}/styles/bitcafe-theme.css`)), app);
+    }
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/app/entry.client.tsx"), "utf8"),
+      /^import "@\/bitcafe\/theme-sync";$/m
+    );
+    assert.match(fs.readFileSync(path.join(tmpDir, "apps/web/app/root.tsx"), "utf8"), /defaultTheme="dark">/);
+    const logo = fs.readFileSync(path.join(tmpDir, "packages/blocks/src/icons/brand/plane-logo.tsx"), "utf8");
+    assert.match(logo, /fill="#131417" stroke="#2f333d"/);
+    assert.match(logo, /fill="#5e81f4"/);
+
     // Verify every JSON & webmanifest file parses cleanly and English strings are branded
     for (const jf of walkJsonFiles(path.join(tmpDir, "packages/i18n/src/locales"))) {
       JSON.parse(fs.readFileSync(jf, "utf8"));
@@ -383,4 +404,108 @@ test("checkBuildOutput (--check) passes clean bundle and catches every forbidden
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+});
+
+const tokens = (block) =>
+  Object.fromEntries([...block.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+
+test("theme.css carries the canonical Bitcafe Obsidian palette verbatim", () => {
+  const css = fs.readFileSync(path.join(DEFAULT_REPO_ROOT, "apps/web/bitcafe/theme.css"), "utf8");
+  const [light, dark] = css.split(':is(:root, :host)[data-theme*="dark"]');
+  const d = tokens(dark);
+  const l = tokens(light);
+  const DARK = {
+    "--neutral-black": "#0c0d0f",
+    "--neutral-100": "#131417",
+    "--neutral-200": "#1a1c20",
+    "--neutral-300": "#22252b",
+    "--neutral-400": "#23262d",
+    "--neutral-500": "#2f333d",
+    "--neutral-600": "#3c414d",
+    "--neutral-700": "#4d5362",
+    "--neutral-800": "#6b7280",
+    "--neutral-900": "#9aa0ab",
+    "--neutral-1000": "#b8bec8",
+    "--neutral-1100": "#d6dae2",
+    "--neutral-1200": "#f2f3f5",
+    "--neutral-white": "#ffffff",
+    "--brand-default": "#5e81f4",
+    "--brand-600": "#5e81f4",
+    "--brand-700": "#7292f6",
+    "--brand-800": "#4c70e8",
+    "--brand-500": "#4b69cc",
+    "--brand-400": "#364b91",
+    "--brand-300": "#263566",
+    "--brand-200": "#1b2442",
+    "--brand-100": "#151b30",
+    "--brand-50": "#111524",
+    "--brand-900": "#9bb3f9",
+    "--brand-1000": "#c0d0fb",
+    "--brand-1100": "#dde6fd",
+    "--brand-1200": "#f0f4ff",
+  };
+  const LIGHT = {
+    "--neutral-white": "#ffffff",
+    "--neutral-100": "#f7f8fa",
+    "--neutral-200": "#eff1f5",
+    "--neutral-300": "#e5e8ef",
+    "--neutral-400": "#e2e5ec",
+    "--neutral-500": "#cfd4df",
+    "--neutral-600": "#b8bfcc",
+    "--neutral-700": "#9aa2b1",
+    "--neutral-800": "#8b93a1",
+    "--neutral-900": "#5c6370",
+    "--neutral-1000": "#434955",
+    "--neutral-1100": "#2a2f38",
+    "--neutral-1200": "#111318",
+    "--neutral-black": "#0c0d0f",
+    "--brand-default": "#3b63e6",
+    "--brand-700": "#3b63e6",
+    "--brand-800": "#2f54d4",
+    "--brand-900": "#2545b8",
+    "--brand-1000": "#1d3694",
+    "--brand-200": "#e8eeff",
+    "--brand-300": "#d5e0ff",
+    "--brand-400": "#b4c8ff",
+  };
+  for (const [k, v] of Object.entries(DARK)) assert.equal(d[k], v, `dark ${k}`);
+  for (const [k, v] of Object.entries(LIGHT)) assert.equal(l[k], v, `light ${k}`);
+  assert.match(l["--font-body"], /^"Inter Variable", "Inter",/);
+  assert.match(l["--font-code"], /^"JetBrains Mono", "IBM Plex Mono",/);
+  assert.doesNotMatch(
+    css.replace(/\/\*[\s\S]*?\*\//g, ""),
+    /@layer|!important/,
+    "unlayered, no !important: beats Propel's layered tokens by cascade order"
+  );
+});
+
+test("theme-sync takes bitcafe:theme only from the shell origin and parent window", async () => {
+  const { shellOrigin, messageMode, needsChange } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  assert.equal(shellOrigin("plane.bitcafe.si"), "https://app.bitcafe.si");
+  assert.equal(shellOrigin("PLANE.Example.co.uk"), "https://app.example.co.uk");
+  assert.equal(shellOrigin("localhost"), null);
+  assert.equal(shellOrigin("bitcafe.si"), null);
+  assert.equal(shellOrigin("10.0.0.5"), null);
+
+  const parent = {};
+  const ok = { origin: "https://app.bitcafe.si", source: parent, data: { type: "bitcafe:theme", mode: "light" } };
+  const origin = "https://app.bitcafe.si";
+  assert.equal(messageMode(ok, origin, parent), "light");
+  assert.equal(messageMode({ ...ok, data: { type: "bitcafe:theme", mode: "dark" } }, origin, parent), "dark");
+  assert.equal(messageMode({ ...ok, origin: "https://evil.example" }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, origin: "https://app.bitcafe.si.evil.example" }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, origin: "http://app.bitcafe.si" }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, source: {} }, origin, parent), null);
+  assert.equal(messageMode(ok, null, parent), null);
+  assert.equal(messageMode({ ...ok, data: { type: "bitcafe:theme", mode: "custom" } }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, data: { type: "other", mode: "dark" } }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, data: "bitcafe:theme" }, origin, parent), null);
+  assert.equal(messageMode({ ...ok, data: null }, origin, parent), null);
+
+  assert.equal(needsChange(undefined, "dark"), true);
+  assert.equal(needsChange("light", "dark"), true);
+  assert.equal(needsChange("dark", "dark"), false);
+  assert.equal(needsChange("dark-contrast", "dark"), false);
+  assert.equal(needsChange("light-contrast", "dark"), true);
+  assert.equal(needsChange("custom", "light"), false);
 });
