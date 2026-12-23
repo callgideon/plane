@@ -12,6 +12,24 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/api/plane/bgtasks/work_item_link_task.py` | 3 | link previews fetch outside URLs only if `PLANE_ALLOW_LINK_PREVIEW=1` |
 | `apps/api/plane/license/bgtasks/telemetry_metrics.py` | 4 | OTLP telemetry to telemetry.plane.so only if `PLANE_ALLOW_TELEMETRY=1` |
 | `apps/api/plane/license/management/commands/register_instance.py` | 6 | no GitHub release check unless `PLANE_ALLOW_UPDATES=1`; no telemetry queued on start unless allowed |
+| `apps/api/plane/settings/common.py` | 1 | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication |
+
+## Copies
+
+Some of our files start as a copy of an upstream file instead of changing it.
+Each row pins the upstream file's git blob id; when an upstream release changes that file, the drift check fails until our copy is brought up to date and the id moved.
+
+| Copy | Upstream | Blob |
+|---|---|---|
+| `bitcafe/proxy/Caddyfile` | `apps/proxy/Caddyfile.ce` | 14559f27219a1ddf6e7c2d4567e7b7bf4a548431 |
+
+## Single sign-in
+
+The one sign-in is Pangolin's (auth.bitcafe.si); Plane has no sign-in page of its own.
+`bitcafe/proxy/Caddyfile` has two listeners. The main one (`:80`) is for agents with API keys and for bitcafe's server: it deletes `X-Bitcafe-Gate` and every `Remote-*` header and closes the sign-in paths.
+The gate (`:8090`) is reachable only by Pangolin's Newt connector (the nft fence in whiteboard `systems/plane`). Badger replaces any client-sent `Remote-*` with the signed-in person's; the gate adds `X-Bitcafe-Gate` with `BITCAFE_GATE_SECRET`.
+`apps/api/bitcafe/sso.py` signs that person in on a GET, creating the Plane user on the first visit as a member of `BITCAFE_WORKSPACE_SLUG`. Bots, deactivated accounts and requests without a person get 403.
+The gate also closes god-mode and lets only `BITCAFE_FRAME_ANCESTORS` (bitcafe) frame Plane. `bitcafe/proxy/test/test.sh` checks both listeners.
 
 ## No phone-home
 
