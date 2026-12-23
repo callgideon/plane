@@ -38,15 +38,20 @@ stop_capture() {
 }
 
 # Every step runs and interrupts are held off. The table is looked up by its name, so an interrupt between
-# making it and noting it cannot blockout it behind. Returns 1 if any step failed or could not be checked.
+# making it and noting it cannot leave it behind; it is deleted only once docker confirms none of the run's
+# containers is left, so a survivor never loses the drop. Returns 1 if any step failed or could not be checked.
 cleanup() {
   trap '' INT TERM
-  local rc=0 tables
+  local rc=0 tables left
   stop_capture || true
   if mine >/dev/null; then
     $C down -v --remove-orphans >/dev/null 2>&1 || rc=1
   else
     echo "docker did not answer: project $PROJECT left as it is" >&2; rc=1
+  fi
+  if ! left=$(mine) || [ -n "$left" ]; then
+    echo "containers of $PROJECT may remain: nft table inet $TABLE kept" >&2
+    return 1
   fi
   if tables=$(sudo nft list tables); then
     if grep -qx "table inet $TABLE" <<<"$tables"; then sudo nft delete table inet "$TABLE" || rc=1; fi
@@ -111,16 +116,30 @@ crawl_work_item_link_title('00000000-0000-0000-0000-000000000000', 'https://exam
 "
 $C restart api worker beat-worker
 healthy
-# The same paths queued through the broker, so the worker runs them too; it must take each one.
-queued=(
-  "$($C exec -T worker celery -A plane call plane.license.bgtasks.telemetry_metrics.push_instance_metrics)"
-  "$($C exec -T worker celery -A plane call plane.bgtasks.work_item_link_task.crawl_work_item_link_title \
-    --args='["00000000-0000-0000-0000-000000000000", "https://example.com/"]')"
-)
-sleep 30
-for id in "${queued[@]}"; do
-  [ -n "$id" ] && $C logs worker | grep -q "$id.*received" || { $C logs worker | tail -40; fail "the worker did not take queued task ${id:-?}"; }
-done
+# The same paths queued through the broker, so the worker runs them too. A task counts only once it has
+# completed: the worker's own per-task total (inspect stats), which goes up when a task finishes, not when
+# it is received. Plane's logging drops celery's own "succeeded" lines.
+completed() {
+  $C exec -T worker celery -A plane inspect stats -j -t 10 2>/dev/null \
+    | python3 -c 'import json, sys; d = json.load(sys.stdin); print(next(iter(d.values()))["total"].get(sys.argv[1], 0))' "$1"
+}
+run_task() {  # run_task <task name> [celery call args]: queue it, then wait up to 120 s for it to complete
+  local name=$1 before n
+  shift
+  before=$(completed "$name") || fail "the worker's stats did not answer"
+  $C exec -T worker celery -A plane call "$name" "$@" >/dev/null
+  for _ in $(seq 60); do
+    n=$(completed "$name") || n=$before
+    [ "$n" -gt "$before" ] && return 0
+    sleep 2
+  done
+  $C logs worker | tail -40; fail "queued $name did not complete"
+}
+run_task plane.license.bgtasks.telemetry_metrics.push_instance_metrics
+run_task plane.bgtasks.work_item_link_task.crawl_work_item_link_title \
+  --args='["00000000-0000-0000-0000-000000000000", "https://example.com/"]'
+sleep 20
+healthy  # again at the end: a worker or beat that died during the run fails it
 
 # Plane's own processes stop before the negative verdict, so nothing of theirs can land after it.
 $C stop api worker beat-worker >/dev/null
