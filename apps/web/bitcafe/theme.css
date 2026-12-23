@@ -78,3 +78,12 @@
   --brand-1100: #dde6fd;
   --brand-1200: #f0f4ff;
 }
+
+/* next-themes writes color-scheme inline and, for a theme name that is not light or dark, uses the default
+   theme's (dark): a light-contrast page would get dark native controls. Contrast themes name their own. */
+:root[data-theme="light-contrast"] {
+  color-scheme: light !important;
+}
+:root[data-theme="dark-contrast"] {
+  color-scheme: dark !important;
+}

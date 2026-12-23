@@ -294,7 +294,7 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
           const rules = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(HERE, "rules.json"))}, "utf8"));
           const files = new Set([
             ...rules.overrides.map((o) => o.file),
-            ...rules.fileRules.map((r) => r.file),
+            ...rules.fileRules.map((r) => r.file).filter((f) => /\\.[cm]?[jt]sx?$/.test(f)),
           ]);
           for (const rel of files) {
             const abs = path.join(root, rel);
@@ -474,9 +474,12 @@ test("theme.css carries the canonical Bitcafe Obsidian palette verbatim", () => 
   assert.match(l["--font-code"], /^"JetBrains Mono", "IBM Plex Mono",/);
   assert.doesNotMatch(
     css.replace(/\/\*[\s\S]*?\*\//g, ""),
-    /@layer|!important/,
-    "unlayered, no !important: beats Propel's layered tokens by cascade order"
+    /@layer/,
+    "unlayered: beats Propel's layered tokens by cascade order"
   );
+  // !important only where next-themes' inline color-scheme must be beaten
+  assert.equal((css.replace(/\/\*[\s\S]*?\*\//g, "").match(/!important/g) ?? []).length, 2);
+  assert.match(css, /\[data-theme="light-contrast"\] \{\s*color-scheme: light !important;/);
 });
 
 test("theme-sync takes bitcafe:theme only from the shell origin and parent window", async () => {
