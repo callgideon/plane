@@ -558,10 +558,15 @@ function fakeFrames() {
       post: (mode, origin = "https://app.bitcafe.si", source = parent) =>
         frame.emit({ type: "message", origin, source, data: { type: "bitcafe:theme", mode } }),
       handlers,
+      // next-themes' setTheme (the profile sync): its state, then the DOM
+      setTheme: (t) => {
+        frame.resolved = t;
+        dataset.theme = t;
+      },
     };
     // next-themes: a "storage" event for its key sets the theme it paints
     win.addEventListener("storage", (e) => {
-      if (e.key === "theme" && e.newValue) dataset.theme = e.newValue;
+      if (e.key === "theme" && e.newValue) dataset.theme = frame.resolved = e.newValue;
     });
     frames.push(frame);
     return frame;
@@ -606,8 +611,9 @@ test("startThemeSync: follows the shell, beats a later profile theme, and two di
 
   // the profile theme lands after the shell's message: the frame keeps the shell's mode and writes nothing
   const before = env.writes();
-  a.win.document.documentElement.dataset.theme = "light";
+  a.setTheme("light");
   assert.equal(a.win.document.documentElement.dataset.theme, "dark");
+  assert.equal(a.resolved, "dark", "next-themes' own state follows too");
   assert.equal(env.writes(), before);
   a.win.document.documentElement.dataset.theme = "dark-contrast";
   assert.equal(a.win.document.documentElement.dataset.theme, "dark-contrast", "same-mode contrast stays");
@@ -619,5 +625,6 @@ test("startThemeSync: follows the shell, beats a later profile theme, and two di
   a.post("dark");
   assert.ok(env.writes() < before + 10, `writes settle (${env.writes() - before})`);
   assert.equal(b.win.document.documentElement.dataset.theme, "light");
+  assert.equal(b.resolved, "light");
   assert.ok(a.win.document.documentElement.dataset.theme.includes("dark"));
 });

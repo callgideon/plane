@@ -55,9 +55,9 @@ export function startThemeSync(win: Window): void {
     // storage blocked (third-party frame): the in-memory mode still applies
   }
 
-  // persist: also store it and tell next-themes (a shell message, or start-up). A re-assert after something else
-  // changed the theme only paints this frame: writing the shared key there would let two tabs whose shells
-  // disagree flip each other through storage events forever.
+  // persist: also store it (a shell message, or start-up). A re-assert after something else changed the theme
+  // only tells this window's next-themes, through an event dispatched here (other tabs never see it): writing
+  // the shared key there would let two tabs whose shells disagree flip each other forever.
   const apply = (persist: boolean) => {
     if (!mode || !needsChange(root.dataset.theme, mode)) return;
     if (persist) {
@@ -66,8 +66,8 @@ export function startThemeSync(win: Window): void {
       } catch {
         // storage blocked (third-party frame): the in-memory mode still applies
       }
-      win.dispatchEvent(new StorageEvent("storage", { key: THEME_KEY, newValue: mode }));
     }
+    win.dispatchEvent(new StorageEvent("storage", { key: THEME_KEY, newValue: mode }));
     root.dataset.theme = mode;
     root.style.colorScheme = mode;
   };
