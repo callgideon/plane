@@ -1,5 +1,5 @@
 # The no-phone-home test (bitcafe/egress-test/run.sh): Plane's backend built from this tree, on one private
-# network whose only DNS is the logging sink. run.sh also drops forwarding out of the bridge and captures it.
+# network whose only DNS is the logging sink. run.sh names the bridge per run, drops forwarding out of it and captures it.
 x-net: &net
   networks: [egress]
   dns: [10.99.77.53]
@@ -28,7 +28,7 @@ networks:
   egress:
     driver: bridge
     driver_opts:
-      com.docker.network.bridge.name: br-plane-egress
+      com.docker.network.bridge.name: ${EGRESS_BRIDGE:?run.sh sets it}
     ipam:
       config:
         - subnet: 10.99.77.0/24
