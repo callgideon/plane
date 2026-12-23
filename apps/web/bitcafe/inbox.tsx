@@ -251,6 +251,7 @@ function AskCard({
             size="md"
             autoResize
             value={text}
+            readOnly={busy}
             placeholder="Answer in your words"
             onChange={(e) => setText(e.target.value)}
           />

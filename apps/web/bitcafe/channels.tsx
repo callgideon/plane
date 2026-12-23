@@ -231,8 +231,11 @@ function Thread(props: {
 }) {
   const { workspaceSlug, space, thread } = props;
   const page = useHub<THubPage>(workspaceSlug, "channel_read", { space, thread, limit: 50 }, 8_000);
+  // every post seen while this thread is open: refreshes add to it, so no row (or edit in it) drops away under you.
+  // ponytail: grows for as long as the thread stays open; trim it if a thread is ever left open for days.
   const [older, setOlder] = useState<THubPost[]>([]);
   const [olderNext, setOlderNext] = useState<string | null | undefined>(undefined);
+  const [drafts, setDrafts] = useState<Record<number, string>>({}); // edits being written, by post id
   const end = useRef<HTMLDivElement>(null);
   const newest = page.data?.posts.at(-1)?.n;
   useEffect(() => {
@@ -242,7 +245,16 @@ function Thread(props: {
   }, [newest]);
 
   useEffect(() => {
-    if (page.data) setOlder((o) => (o.length ? merge(o, page.data!.posts) : o));
+    const fresh = page.data?.posts;
+    if (!fresh?.length) return;
+    const top = older.at(-1)?.n;
+    if (top !== undefined && fresh[0].n > top + 1 && !older.some((p) => p.id === fresh[0].id)) {
+      // the newest page jumped past what is held (a hidden tab, a lost link): start again from it, and
+      // Older messages reaches everything before it, so no post is left out of reach
+      setOlder(fresh);
+      setOlderNext(undefined);
+    } else setOlder(merge(older, fresh));
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [page.data]);
 
   const more = olderNext === undefined ? page.data?.more : olderNext !== null;
@@ -251,7 +263,7 @@ function Thread(props: {
     if (!first) return;
     try {
       const p = await hub.call<THubPage>(workspaceSlug, "thread_posts", { space, thread, before: first, limit: 50 });
-      setOlder((o) => merge(merge(p.posts, o), page.data?.posts ?? []));
+      setOlder((o) => merge(p.posts, o));
       setOlderNext(p.more ? (p.next ?? "") : null);
     } catch (e) {
       setToast({ type: "error", title: "Older messages could not be read", message: errorText(e as HubError) });
@@ -268,7 +280,7 @@ function Thread(props: {
     );
   if (!page.data) return null;
   const t = page.data.thread;
-  const posts = older.length ? merge(older, page.data.posts) : page.data.posts;
+  const posts = merge(older, page.data.posts);
   return (
     <>
       <div className="flex items-center gap-2 border-b border-subtle px-5 py-3">
@@ -304,6 +316,10 @@ function Thread(props: {
             }
             selected={p.id === props.selected}
             onReplies={t?.scope !== "reply" ? () => props.openReplies(p) : undefined}
+            draft={[
+              drafts[p.id] ?? null,
+              (v) => setDrafts(({ [p.id]: _, ...rest }) => (v === null ? rest : { ...rest, [p.id]: v })),
+            ]}
             onChanged={(body) => {
               setOlder((o) => o.map((x) => (x.id === p.id ? { ...x, body, edited_at: new Date().toISOString() } : x)));
               void page.mutate();
@@ -350,9 +366,11 @@ function PostRow(props: {
   selected: boolean;
   onReplies?: () => void;
   onChanged: (body: string) => void;
+  draft?: [string | null, (v: string | null) => void]; // kept by the thread, so it outlives this row
 }) {
   const { post: p } = props;
-  const [editing, setEditing] = useState<string | null>(null);
+  const own = useState<string | null>(null);
+  const [editing, setEditing] = props.draft ?? own;
   const [saving, setSaving] = useState(false);
   const save = async () => {
     if (editing === null || saving) return;
@@ -456,8 +474,10 @@ function Replies(props: {
 }) {
   const { workspaceSlug, space, post } = props;
   const root = useHub<THubPage>(workspaceSlug, "thread_posts", { space, thread: props.thread, limit: 100 }, 0);
-  const parent = root.data?.posts.find((p) => p.id === post) ?? props.known;
-  const replyThread = parent?.reply_thread ?? null;
+  const [made, setMade] = useState<number | null>(null); // the reply thread the first reply made
+  const [patched, setPatched] = useState<THubPost>();
+  const parent = root.data?.posts.find((p) => p.id === post) ?? patched ?? props.known;
+  const replyThread = parent?.reply_thread ?? made;
   const replies = useHub<THubPage>(
     workspaceSlug,
     "channel_read",
@@ -480,7 +500,10 @@ function Replies(props: {
             mine={parent.from === props.me}
             grouped={false}
             selected={false}
-            onChanged={() => void root.mutate()}
+            onChanged={(body) => {
+              setPatched({ ...parent, body, edited_at: new Date().toISOString() });
+              void root.mutate();
+            }}
           />
         ) : root.data ? (
           <div className="px-2 text-body-xs-regular text-tertiary">
@@ -512,7 +535,10 @@ function Replies(props: {
         space={space}
         thread={props.thread}
         placeholder="Reply in thread"
-        send={(text, idem) => hub.call(workspaceSlug, "thread_reply", { space, post, text, idem })}
+        send={async (text, idem) => {
+          const r = await hub.call<{ thread: number }>(workspaceSlug, "thread_reply", { space, post, text, idem });
+          setMade(r.thread);
+        }}
         onSent={() => {
           void root.mutate();
           void replies.mutate();
