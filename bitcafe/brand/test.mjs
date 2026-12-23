@@ -512,3 +512,112 @@ test("theme-sync takes bitcafe:theme only from the shell origin and parent windo
   assert.equal(needsChange("light-contrast", "dark"), true);
   assert.equal(needsChange("custom", "light"), false);
 });
+
+// A frame as startThemeSync sees it: shared localStorage (writes reach the other tabs' "storage" listeners, as
+// in a browser), a stand-in for next-themes that paints data-theme from those events, and a synchronous
+// MutationObserver on data-theme.
+function fakeFrames() {
+  const store = new Map();
+  const frames = [];
+  let writes = 0;
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v, from) => {
+      if (++writes > 100) throw new Error("storage write loop");
+      store.set(k, v);
+      for (const f of frames) if (f !== from) f.emit({ type: "storage", key: k, newValue: v });
+    },
+  };
+  const make = ({ framed = true, hostname = "plane.bitcafe.si" } = {}) => {
+    const handlers = {};
+    const observers = [];
+    const parent = framed ? {} : null;
+    const dataset = new Proxy(
+      {},
+      {
+        set(t, k, v) {
+          const changed = t[k] !== v;
+          t[k] = v;
+          if (changed && k === "theme") for (const cb of observers) cb();
+          return true;
+        },
+      }
+    );
+    const win = {
+      location: { hostname },
+      document: { documentElement: { dataset, style: {}, __observers: observers } },
+      localStorage: { getItem: localStorage.getItem, setItem: (k, v) => localStorage.setItem(k, v, frame) },
+      addEventListener: (type, fn) => (handlers[type] ??= []).push(fn),
+      dispatchEvent: (e) => frame.emit(e),
+    };
+    win.parent = framed ? parent : win;
+    const frame = {
+      win,
+      parent,
+      emit: (e) => (handlers[e.type] ?? []).forEach((fn) => fn(e)),
+      post: (mode, origin = "https://app.bitcafe.si", source = parent) =>
+        frame.emit({ type: "message", origin, source, data: { type: "bitcafe:theme", mode } }),
+      handlers,
+    };
+    // next-themes: a "storage" event for its key sets the theme it paints
+    win.addEventListener("storage", (e) => {
+      if (e.key === "theme" && e.newValue) dataset.theme = e.newValue;
+    });
+    frames.push(frame);
+    return frame;
+  };
+  return { make, store, writes: () => writes };
+}
+
+test("startThemeSync: follows the shell, beats a later profile theme, and two disagreeing tabs settle", async () => {
+  globalThis.MutationObserver ??= class {
+    constructor(cb) {
+      this.cb = cb;
+    }
+    observe(target) {
+      target.__observers.push(this.cb);
+    }
+  };
+  globalThis.StorageEvent ??= class extends Event {
+    constructor(type, init) {
+      super(type);
+      Object.assign(this, init);
+    }
+  };
+  const { startThemeSync } = await import("../../apps/web/bitcafe/theme-sync.ts");
+
+  const solo = fakeFrames();
+  const top = solo.make({ framed: false });
+  startThemeSync(top.win);
+  assert.equal(top.handlers.message, undefined, "not framed: no listener");
+
+  const env = fakeFrames();
+  const a = env.make();
+  a.win.document.documentElement.dataset.theme = "light";
+  startThemeSync(a.win);
+  a.post("dark", "https://evil.example");
+  a.post("dark", "https://app.bitcafe.si", {});
+  assert.equal(a.win.document.documentElement.dataset.theme, "light", "foreign origin or source ignored");
+  a.post("dark");
+  assert.equal(a.win.document.documentElement.dataset.theme, "dark");
+  assert.equal(a.win.document.documentElement.style.colorScheme, "dark");
+  assert.equal(env.store.get("theme"), "dark");
+  assert.equal(env.store.get("bitcafe:shell-theme"), "dark");
+
+  // the profile theme lands after the shell's message: the frame keeps the shell's mode and writes nothing
+  const before = env.writes();
+  a.win.document.documentElement.dataset.theme = "light";
+  assert.equal(a.win.document.documentElement.dataset.theme, "dark");
+  assert.equal(env.writes(), before);
+  a.win.document.documentElement.dataset.theme = "dark-contrast";
+  assert.equal(a.win.document.documentElement.dataset.theme, "dark-contrast", "same-mode contrast stays");
+
+  // a second tab whose shell says light: one write each, then both settle on their own shell's mode
+  const b = env.make();
+  startThemeSync(b.win);
+  b.post("light");
+  a.post("dark");
+  assert.ok(env.writes() < before + 10, `writes settle (${env.writes() - before})`);
+  assert.equal(b.win.document.documentElement.dataset.theme, "light");
+  assert.ok(a.win.document.documentElement.dataset.theme.includes("dark"));
+});

@@ -55,14 +55,19 @@ export function startThemeSync(win: Window): void {
     // storage blocked (third-party frame): the in-memory mode still applies
   }
 
-  const apply = () => {
+  // persist: also store it and tell next-themes (a shell message, or start-up). A re-assert after something else
+  // changed the theme only paints this frame: writing the shared key there would let two tabs whose shells
+  // disagree flip each other through storage events forever.
+  const apply = (persist: boolean) => {
     if (!mode || !needsChange(root.dataset.theme, mode)) return;
-    try {
-      win.localStorage.setItem(THEME_KEY, mode);
-    } catch {
-      // storage blocked (third-party frame): the in-memory mode still applies
+    if (persist) {
+      try {
+        win.localStorage.setItem(THEME_KEY, mode);
+      } catch {
+        // storage blocked (third-party frame): the in-memory mode still applies
+      }
+      win.dispatchEvent(new StorageEvent("storage", { key: THEME_KEY, newValue: mode }));
     }
-    win.dispatchEvent(new StorageEvent("storage", { key: THEME_KEY, newValue: mode }));
     root.dataset.theme = mode;
     root.style.colorScheme = mode;
   };
@@ -76,11 +81,11 @@ export function startThemeSync(win: Window): void {
     } catch {
       // storage blocked (third-party frame): the in-memory mode still applies
     }
-    apply();
+    apply(true);
   });
   // the profile sync (store-wrapper) or a theme picked in settings would otherwise undo the shell's choice
-  new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-  apply();
+  new MutationObserver(() => apply(false)).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  apply(true);
 }
 
 if (typeof window !== "undefined") startThemeSync(window);
