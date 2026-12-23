@@ -40,15 +40,15 @@ def prefixed(base):
             return super().generate_presigned_url(p + str(object_name), *args, **kwargs)
 
         def get_object_metadata(self, object_name):
-            return super().get_object_metadata(p + object_name)
+            return super().get_object_metadata(p + str(object_name))
 
-        def copy_object(self, object_name, new_object_name):
-            return super().copy_object(p + object_name, p + new_object_name)
+        def copy_object(self, object_name, new_object_name):  # callers pass a FieldFile as the source
+            return super().copy_object(p + str(object_name), p + str(new_object_name))
 
         def upload_file(self, file_obj, object_name, *args, **kwargs):
             return super().upload_file(file_obj, p + object_name, *args, **kwargs)
 
         def delete_files(self, object_names):
-            return super().delete_files([p + name for name in object_names])
+            return super().delete_files([p + str(name) for name in object_names])
 
     return PrefixedS3Storage
