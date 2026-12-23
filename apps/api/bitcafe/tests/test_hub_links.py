@@ -100,3 +100,16 @@ def test_pages_create_list_and_read(board):
     owner_page.save()
     assert agent.get(f"{url}{private['id']}/").status_code == 404
     assert board["guest"].get(url).status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_deleted_project_or_work_item_grants_nothing(board):
+    agent, url = board["agent"], f"{board['base']}/work-items/{board['issue'].id}/hub-links/"
+    link = agent.post(url, {"kind": "task", "ref": "wb-9"}, format="json").json()
+    board["issue"].delete()  # soft delete
+    assert agent.delete(f"{url}{link['id']}/").status_code == 404
+    board["project"].delete()  # soft delete; the member rows go later, in a background task (mocked here)
+    assert agent.get(url).status_code == 403
+    assert agent.get(f"{board['base']}/pages/").status_code == 403
+    assert agent.post(f"{board['base']}/pages/", {"name": "x"}, format="json").status_code == 403
+    assert agent.get("/api/v1/workspaces/bitcafe/hub-links/", {"kind": "task", "ref": "wb-9"}).json() == []

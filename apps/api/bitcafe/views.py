@@ -8,6 +8,7 @@ project depends on settings these views do not repeat.
 
 import re
 
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework.authentication import SessionAuthentication
@@ -22,14 +23,21 @@ from plane.app.serializers import PageSerializer
 from plane.bgtasks.page_transaction_task import page_transaction
 from plane.db.models import Issue, Page, ProjectMember
 from plane.db.models.project import ROLE
+from plane.utils.exception_logger import log_exception
 
 WRITERS = (ROLE.ADMIN.value, ROLE.MEMBER.value)
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}")
 
 
 def memberships(request, slug):
+    # a deleted project or workspace keeps its member rows until a background task removes them: they grant nothing
     return ProjectMember.objects.filter(
-        member=request.user, workspace__slug=slug, is_active=True, role__in=WRITERS, deleted_at__isnull=True
+        member=request.user,
+        workspace__slug=slug,
+        is_active=True,
+        role__in=WRITERS,
+        project__deleted_at__isnull=True,
+        workspace__deleted_at__isnull=True,
     )
 
 
@@ -80,6 +88,7 @@ class IssueHubLinkDetail(Base):
             IssueHubLink,
             pk=pk,
             issue_id=issue_id,
+            issue__deleted_at__isnull=True,
             issue__project_id=project_id,
             issue__workspace__slug=slug,
         )
@@ -157,10 +166,14 @@ class Pages(Base):
             },
         )
         serializer.is_valid(raise_exception=True)
-        page = serializer.save()
-        page_transaction.delay(
-            new_description_html=page.description_html, old_description_html=None, page_id=str(page.id)
-        )
+        with transaction.atomic():  # the page and its project row together, or neither
+            page = serializer.save()
+        try:  # mentions and versions; losing them beats a 500 that invites a retry and a duplicate page
+            page_transaction.delay(
+                new_description_html=page.description_html, old_description_html=None, page_id=str(page.id)
+            )
+        except Exception as e:  # noqa: BLE001
+            log_exception(e)
         return Response(page_json(page, body=True), status=201)
 
 
