@@ -8,7 +8,7 @@
 # and ok is printed only after every resource it made is removed. Needs docker, and sudo for iptables and tcpdump.
 set -euo pipefail
 cd "$(dirname "$0")"
-PROJECT=${EGRESS_PROJECT:-plane-egress}
+PROJECT=${EGRESS_PROJECT:-plane-egress-$$-$RANDOM}  # its own project: cleanup removes only what this run made
 BR=br-plane-egress
 RULE=(DOCKER-USER -i "$BR" ! -o "$BR" -j DROP)
 C="docker compose -p $PROJECT -f compose.yml"
@@ -38,7 +38,14 @@ cleanup() {
   local rc=0
   stop_capture || true
   $C down -v --remove-orphans >/dev/null 2>&1 || rc=1
-  while sudo iptables -C "${RULE[@]}" 2>/dev/null; do sudo iptables -D "${RULE[@]}" || { rc=1; break; }; done
+  local check
+  while :; do
+    check=0
+    sudo iptables -C "${RULE[@]}" 2>/dev/null || check=$?
+    [ "$check" = 1 ] && break                      # absent
+    [ "$check" = 0 ] && sudo iptables -D "${RULE[@]}" && continue
+    rc=1; break                                    # iptables itself failed: the rule may still be there
+  done
   return $rc
 }
 on_exit() {
@@ -46,25 +53,28 @@ on_exit() {
   cleanup || { echo "cleanup failed: check docker compose -p $PROJECT and the DOCKER-USER chain" >&2; rc=1; }
   exit $rc
 }
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ] || fail "compose project $PROJECT exists: not touching it"
 trap on_exit EXIT
 trap 'exit 130' INT TERM
 
 $C build -q
 $C up --no-start
 sudo iptables -I "${RULE[@]}"
-sudo tcpdump -i "$BR" -n -U -w log/egress.pcap 'ip and not (src net 10.99.77.0/24 and dst net 10.99.77.0/24)' 2>log/tcpdump.err &
+sudo tcpdump -i "$BR" -n -U -w log/egress.pcap \
+  'ip and not src host 10.99.77.1 and not (src net 10.99.77.0/24 and dst net 10.99.77.0/24)' 2>log/tcpdump.err &
 TCPDUMP=$!
 for _ in $(seq 50); do grep -q "listening on" log/tcpdump.err && break; sleep 0.2; done
 grep -q "listening on" log/tcpdump.err || { cat log/tcpdump.err >&2; fail "tcpdump did not start"; }
 
 # The sink first, proven to log a lookup, so no early lookup by Plane can go unseen.
 $C up -d sink
+looked=
 for _ in $(seq 30); do
-  $C run --rm --no-deps -T migrator python -c "import socket; socket.getaddrinfo('$CONTROL_NAME', 80)" >/dev/null 2>&1 || true
-  grep -q "DNS .* $CONTROL_NAME" log/sink.log && break
+  if $C run --rm --no-deps -T migrator python -c "import socket; socket.getaddrinfo('$CONTROL_NAME', 80)" >/dev/null 2>&1 \
+    && grep -q "DNS .* $CONTROL_NAME" log/sink.log; then looked=1; break; fi
   sleep 1
 done
-grep -q "DNS .* $CONTROL_NAME" log/sink.log || fail "the sink logged no control lookup: the DNS capture is blind"
+[ -n "$looked" ] || fail "no answered control lookup logged by the sink: the DNS capture is blind"
 $C up -d
 
 up() {

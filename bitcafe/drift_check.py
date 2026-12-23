@@ -11,6 +11,14 @@ import sys
 from pathlib import Path
 
 base = Path("bitcafe/BASE").read_text().strip()
+# BASE names an upstream release: base/vX.Y.Z on the same commit as upstream's own tag vX.Y.Z.
+release = re.fullmatch(r"base/(v\d+\.\d+\.\d+)", base)
+if not release:
+    sys.exit(f"bitcafe/BASE is {base!r}: it must be base/vX.Y.Z, an upstream release")
+commit = lambda ref: subprocess.run(["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"],  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+if not commit(base) or commit(base) != commit(release[1]):
+    sys.exit(f"{base} is not on the same commit as upstream's {release[1]} (fetch upstream's tags)")
 budget = {}
 for line in Path("bitcafe/SEAMS.md").read_text().splitlines():
     m = re.match(r"\|\s*`([^`]+)`\s*\|\s*(\d+)\s*\|", line)

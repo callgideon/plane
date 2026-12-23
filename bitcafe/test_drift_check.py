@@ -12,7 +12,7 @@ CHECK = Path(__file__).resolve().parent / "drift_check.py"
 SEAMS = "| File | Lines | Why |\n|---|---|---|\n| `seam.txt` | 2 | test |\n"
 
 
-def run(change, seams=SEAMS, base_ahead=False):
+def run(change, seams=SEAMS, base_ahead=False, base_file="base/v1.0.0\n"):
     with tempfile.TemporaryDirectory() as d:
         git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)  # noqa: E731
         git("init", "-q")
@@ -23,19 +23,21 @@ def run(change, seams=SEAMS, base_ahead=False):
         (root / "other file.txt").write_text("x\n")
         git("add", "-A")
         git("commit", "-qm", "base")
-        git("tag", "base/t")
+        git("tag", "base/v1.0.0")
+        git("tag", "v1.0.0")
         (root / "bitcafe").mkdir()
-        (root / "bitcafe/BASE").write_text("base/t\n")
+        (root / "bitcafe/BASE").write_text(base_file)
         (root / "bitcafe/SEAMS.md").write_text(seams)
         (root / "bitcafe/ours.py").write_text("print(1)\n" * 50)
         change(root)
         git("add", "-A")
         git("commit", "-qm", "ours")
         if base_ahead:  # a later upstream commit, tagged as BASE but never merged
-            git("checkout", "-q", "-b", "up", "base/t")
+            git("checkout", "-q", "-b", "up", "base/v1.0.0")
             (root / "seam.txt").write_text("upstream\n")
             git("commit", "-qam", "upstream")
-            git("tag", "-f", "base/t")
+            git("tag", "-f", "base/v1.0.0")
+            git("tag", "-f", "v1.0.0")
             git("checkout", "-q", "-")
         return subprocess.run([sys.executable, CHECK], cwd=d, capture_output=True, text=True).returncode
 
@@ -56,5 +58,8 @@ cases = {
 failed = [name for name, (change, want) in cases.items() if run(change) != want]
 if run(write("seam.txt", "a\nB\nc\n"), base_ahead=True) != 1:
     failed.append("BASE ahead of HEAD, never merged")
-print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases) + 1} drift cases")
+for bad in ("HEAD~1\n", "v1.0.0\n", "base/v9.9.9\n"):  # not a release tag, or no such upstream release
+    if run(write("seam.txt", "a\nB\nc\n"), base_file=bad) != 1:
+        failed.append(f"BASE {bad.strip()}")
+print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases) + 4} drift cases")
 sys.exit(1 if failed else 0)
