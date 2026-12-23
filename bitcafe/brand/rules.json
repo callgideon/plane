@@ -1026,15 +1026,15 @@
       "id": "web-sidebar-remove-edition-footer",
       "file": "apps/web/components/sidebar/sidebar-wrapper.tsx",
       "find": "import \\{ WorkspaceEditionBadge \\} from \"@/components/workspace/edition-badge\";\n",
-      "replace": "",
+      "replace": "import { BitcafeBottomMenu } from \"@/bitcafe/bottom-menu\";\n",
       "afterCheck": "!edition-badge"
     },
     {
       "id": "web-sidebar-remove-edition-footer-jsx",
       "file": "apps/web/components/sidebar/sidebar-wrapper.tsx",
       "find": "        \\{/\\* Help Section \\*/\\}\n        <div className=\"flex h-12 items-center justify-between border-t border-subtle bg-surface-1 p-3\">[\\s\\S]*?</div>\n      </div>",
-      "replace": "      </div>",
-      "afterCheck": "!<WorkspaceEditionBadge"
+      "replace": "        <div className=\"flex items-center border-t border-subtle bg-surface-1 p-2\">\n          <BitcafeBottomMenu />\n        </div>\n      </div>",
+      "afterCheck": "<BitcafeBottomMenu />"
     },
     {
       "id": "web-workspace-invitations-links",
@@ -1196,6 +1196,55 @@
       "find": "@import \"@makeplane/propel/styles\";\n(?!@import \"\\./bitcafe-theme\\.css\";)",
       "replace": "@import \"@makeplane/propel/styles\";\n@import \"./bitcafe-theme.css\";\n",
       "afterCheck": "@import \"./bitcafe-theme.css\";"
+    },
+    {
+      "id": "web-no-top-bar",
+      "file": "apps/web/components/workspace/content-wrapper.tsx",
+      "find": "\\n *<TopNavigationRoot />",
+      "replace": "",
+      "afterCheck": "!<TopNavigationRoot />"
+    },
+    {
+      "id": "web-no-top-bar-import",
+      "file": "apps/web/components/workspace/content-wrapper.tsx",
+      "find": "import \\{ TopNavigationRoot \\} from \"@/components/navigation/top-navigation-root\";\\n",
+      "replace": "",
+      "afterCheck": "!TopNavigationRoot"
+    },
+    {
+      "id": "web-content-flush",
+      "file": "apps/web/components/workspace/content-wrapper.tsx",
+      "find": "overflow-hidden pr-2 pb-2 pl-2 transition-all",
+      "replace": "overflow-hidden transition-all",
+      "afterCheck": "!pr-2 pb-2 pl-2"
+    },
+    {
+      "id": "web-workspace-flush",
+      "file": "apps/web/app/(all)/[workspaceSlug]/(projects)/layout.tsx",
+      "find": "flex-col overflow-hidden rounded-lg border border-subtle\"",
+      "replace": "flex-col overflow-hidden\"",
+      "afterCheck": "!rounded-lg border border-subtle"
+    },
+    {
+      "id": "web-agents-frame",
+      "file": "apps/web/app/(all)/[workspaceSlug]/(projects)/layout.tsx",
+      "find": "( *)<Outlet />\\n(?! *<BitcafeAgentsFrame />)",
+      "replace": "$1<Outlet />\n$1<BitcafeAgentsFrame />\n",
+      "afterCheck": "<BitcafeAgentsFrame />"
+    },
+    {
+      "id": "web-agents-frame-import",
+      "file": "apps/web/app/(all)/[workspaceSlug]/(projects)/layout.tsx",
+      "find": "import \\{ Outlet \\} from \"react-router\";\\n(?!import \\{ BitcafeAgentsFrame \\})",
+      "replace": "import { Outlet } from \"react-router\";\nimport { BitcafeAgentsFrame } from \"@/bitcafe/agents-frame\";\n",
+      "afterCheck": "import { BitcafeAgentsFrame } from \"@/bitcafe/agents-frame\";"
+    },
+    {
+      "id": "web-agents-kept-mounted",
+      "file": "apps/web/bitcafe/agents.tsx",
+      "find": "const KEPT_MOUNTED = false;",
+      "replace": "const KEPT_MOUNTED = true;",
+      "afterCheck": "const KEPT_MOUNTED = true;"
     }
   ],
   "sourceLineRules": [

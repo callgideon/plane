@@ -97,11 +97,11 @@ export const SidebarMenuItems = observer(function SidebarMenuItems() {
   return (
     <>
       <div className="flex w-full flex-col gap-px">
+        <BitcafeSidebarItems />
         {filteredStaticNavigationItems.map((item, _index) => (
           // oxlint-disable-next-line react/no-array-index-key
           <SidebarItemBase key={`static_${_index}`} item={item} />
         ))}
-        <BitcafeSidebarItems />
       </div>
       <Collapsible
         placement="sidebar"

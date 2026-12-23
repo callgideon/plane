@@ -17,8 +17,8 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/api/plane/settings/common.py`                               | 2     | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication; `bitcafe` in `INSTALLED_APPS` |
 | `apps/api/plane/urls.py`                                          | 1     | `bitcafe.urls` under `/api/v1/`                                                                               |
 | `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
-| `apps/web/app/routes/extended.ts`                                 | 12    | the Agent inbox and Channels pages (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`) inside the workspace layout |
-| `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems`: Agent inbox and Channels in the workspace sidebar, for people with a hub2 key          |
+| `apps/web/app/routes/extended.ts`                                 | 14    | Agent inbox, Channels, Agents and Accounts (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`, `agents.tsx`, `accounts.tsx`) in the workspace layout |
+| `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems` above Home: Agents for every member; Agent inbox and Channels for people with a hub2 key |
 | `apps/web/Dockerfile.web`                                         | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/web/build/client`              |
 | `apps/space/Dockerfile.space`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/space/build`                   |
 | `apps/admin/Dockerfile.admin`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/admin/build/client`            |
@@ -88,3 +88,14 @@ Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the pref
 It is unlayered, so it beats Propel's `@layer` tokens without `!important`; a custom theme (inline on `<html>`) still wins.
 The brand pass imports it into `apps/web/styles/globals.css` and copies it into space and admin, mounts `apps/web/bitcafe/theme-sync.ts` from `app/entry.client.tsx`, and makes dark the default theme: no seam lines.
 Framed by the shell, `theme-sync` takes `{ type: "bitcafe:theme", mode }` only from its parent window at `https://app.<host minus its first label>` (plane.bitcafe.si takes app.bitcafe.si) and sets next-themes' theme; the shell's mode then also wins over the profile theme loaded on start.
+
+## Single shell: Agents inside Plane
+
+Plane is the one Bitcafe shell. T3 is the workspace's first sidebar item, Agents (`/<slug>/agents`), for every member; Agent inbox and Channels follow it for people with a hub2 key.
+`apps/web/bitcafe/agents-frame.tsx` frames `https://app.<host minus its first label>/?bare=1` (the `theme-sync` origin rule; any other host shows no frame).
+The brand pass mounts it beside the workspace layout's `<Outlet />`: the iframe is made on the first visit to Agents and only hidden afterwards, so going back is instant and T3's socket never reconnects. Pages outside that layout (settings) unmount it.
+Without the brand pass, the Agents page frames T3 itself, remade on each visit.
+`/<slug>/accounts` frames the same origin's `/accounts`. Both pages have no header, so with the sidebar collapsed they show the sidebar toggle in their top-left corner. agents-gate sends `frame-ancestors` for Plane's origin on both.
+The brand pass also drops Plane's top bar and the gutters and border around the workspace layout, so pages are flush; the app rail stays off (its provider's default).
+Search, notifications, the workspace switcher, accounts & providers, dark | light and the user menu live in `apps/web/bitcafe/bottom-menu.tsx`, which the brand pass puts in the sidebar footer.
+The theme toggle sets next-themes and the profile theme, and posts `{ type: "bitcafe:theme", mode }` to each Bitcafe frame, pinned to the app origin. `{ type: "bitcafe:search" }` from a Bitcafe frame, or from the parent when Plane is itself framed, opens Power-K.

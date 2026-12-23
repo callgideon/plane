@@ -217,6 +217,47 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
       /^import "@\/bitcafe\/theme-sync";$/m
     );
     assert.match(fs.readFileSync(path.join(tmpDir, "apps/web/app/root.tsx"), "utf8"), /defaultTheme="dark">/);
+
+    // Single shell: no top bar and no gutters, T3 kept mounted beside the workspace Outlet, menu in the sidebar footer
+    const contentWrapper = fs.readFileSync(
+      path.join(tmpDir, "apps/web/components/workspace/content-wrapper.tsx"),
+      "utf8"
+    );
+    assert.doesNotMatch(contentWrapper, /TopNavigationRoot/);
+    assert.doesNotMatch(contentWrapper, /pr-2 pb-2 pl-2/);
+    assert.match(contentWrapper, /\{children\}/);
+    const workspaceLayout = fs.readFileSync(
+      path.join(tmpDir, "apps/web/app/(all)/[workspaceSlug]/(projects)/layout.tsx"),
+      "utf8"
+    );
+    assert.match(workspaceLayout, /^import \{ BitcafeAgentsFrame \} from "@\/bitcafe\/agents-frame";$/m);
+    assert.match(workspaceLayout, /^( *)<Outlet \/>\n\1<BitcafeAgentsFrame \/>\n *<\/main>/m);
+    assert.doesNotMatch(workspaceLayout, /rounded-lg border/);
+    assert.equal(workspaceLayout.match(/<BitcafeAgentsFrame \/>/g).length, 1, "mounted once");
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/bitcafe/agents.tsx"), "utf8"),
+      /^const KEPT_MOUNTED = true;$/m,
+      "branded: the layout's frame is the only one"
+    );
+    const sidebarWrapper = fs.readFileSync(
+      path.join(tmpDir, "apps/web/components/sidebar/sidebar-wrapper.tsx"),
+      "utf8"
+    );
+    assert.match(sidebarWrapper, /^import \{ BitcafeBottomMenu \} from "@\/bitcafe\/bottom-menu";$/m);
+    assert.match(
+      sidebarWrapper,
+      /border-t border-subtle bg-surface-1 p-2">\n *<BitcafeBottomMenu \/>\n *<\/div>\n *<\/div>/
+    );
+    assert.doesNotMatch(sidebarWrapper, /WorkspaceEditionBadge|edition-badge/);
+    // the app rail stays off: its provider is mounted without isEnabled, which defaults to false
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/app/(all)/[workspaceSlug]/layout.tsx"), "utf8"),
+      /<AppRailVisibilityProvider>/
+    );
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/lib/app-rail/provider.tsx"), "utf8"),
+      /isEnabled = false,/
+    );
     const logo = fs.readFileSync(path.join(tmpDir, "packages/blocks/src/icons/brand/plane-logo.tsx"), "utf8");
     assert.match(logo, /fill="#131417" stroke="#2f333d"/);
     assert.match(logo, /fill="#5e81f4"/);
@@ -627,4 +668,91 @@ test("startThemeSync: follows the shell, beats a later profile theme, and two di
   assert.equal(b.win.document.documentElement.dataset.theme, "light");
   assert.equal(b.resolved, "light");
   assert.ok(a.win.document.documentElement.dataset.theme.includes("dark"));
+});
+
+test("single shell helpers: Agents path, theme mode, theme posts pinned to the app origin, search messages", async () => {
+  const { isAgentsPath, modeOf, postTheme, isSearchMessage } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  assert.equal(isAgentsPath("/acme/agents", "acme"), true);
+  assert.equal(isAgentsPath("/acme/agents/", "acme"), true);
+  assert.equal(isAgentsPath("/acme/agents/t/1", "acme"), true);
+  assert.equal(isAgentsPath("/acme/agents-old", "acme"), false);
+  assert.equal(isAgentsPath("/acme/agent-inbox", "acme"), false);
+  assert.equal(isAgentsPath("/other/agents", "acme"), false);
+  assert.equal(isAgentsPath("/agents", ""), false);
+
+  assert.equal(modeOf("light"), "light");
+  assert.equal(modeOf("light-contrast"), "light");
+  assert.equal(modeOf("dark-contrast"), "dark");
+  assert.equal(modeOf(undefined), "dark");
+  assert.equal(modeOf("custom"), "dark");
+
+  const sent = [];
+  const frame = { contentWindow: { postMessage: (m, o) => sent.push([m, o]) } };
+  postTheme("light", [frame, { contentWindow: null }], "https://app.bitcafe.si");
+  assert.deepEqual(sent, [[{ type: "bitcafe:theme", mode: "light" }, "https://app.bitcafe.si"]]);
+  postTheme("dark", [frame], null);
+  assert.equal(sent.length, 1, "no origin: nothing posted (never to *)");
+
+  const t3 = {};
+  const parent = {};
+  const ok = { origin: "https://app.bitcafe.si", source: t3, data: { type: "bitcafe:search" } };
+  const origin = "https://app.bitcafe.si";
+  assert.equal(isSearchMessage(ok, origin, [t3]), true);
+  assert.equal(isSearchMessage({ ...ok, source: parent }, origin, [t3, parent]), true);
+  assert.equal(isSearchMessage({ ...ok, source: {} }, origin, [t3]), false, "unknown window");
+  assert.equal(isSearchMessage({ ...ok, source: null }, origin, [null]), false, "no source");
+  assert.equal(isSearchMessage({ ...ok, origin: "https://evil.example" }, origin, [t3]), false);
+  assert.equal(isSearchMessage({ ...ok, origin: "http://app.bitcafe.si" }, origin, [t3]), false);
+  assert.equal(isSearchMessage(ok, null, [t3]), false);
+  assert.equal(isSearchMessage({ ...ok, data: { type: "bitcafe:theme" } }, origin, [t3]), false);
+  assert.equal(isSearchMessage({ ...ok, data: "bitcafe:search" }, origin, [t3]), false);
+});
+
+test("single shell wiring: routes, Agents first in the sidebar, kept-mounted frame, bottom menu", () => {
+  const read = (rel) => fs.readFileSync(path.join(DEFAULT_REPO_ROOT, rel), "utf8");
+  const routes = read("apps/web/app/routes/extended.ts");
+  assert.match(routes, /route\(":workspaceSlug\/agents", "\.\.\/bitcafe\/agents\.tsx"\)/);
+  assert.match(routes, /route\(":workspaceSlug\/accounts", "\.\.\/bitcafe\/accounts\.tsx"\)/);
+
+  // Agents above Home: the bitcafe items render before Plane's static items; Agents first and not hub-gated
+  const menuItems = read("apps/web/components/workspace/sidebar/sidebar-menu-items.tsx");
+  const itemsAt = menuItems.indexOf("<BitcafeSidebarItems />");
+  const homeAt = menuItems.indexOf("filteredStaticNavigationItems.map");
+  assert.ok(itemsAt >= 0 && homeAt >= 0, "both present");
+  assert.ok(itemsAt < homeAt, "BitcafeSidebarItems above Home");
+  const sidebar = read("apps/web/bitcafe/sidebar.tsx");
+  assert.match(sidebar, /const items = data\?\.length \? \[AGENTS, \.\.\.HUB_ITEMS\] : \[AGENTS\];/);
+  assert.match(sidebar, /const AGENTS = \{ path: "agents", label: "Agents"/);
+
+  // the frame: made on the first Agents visit, then only hidden; T3 bare, from the derived app origin
+  const frame = read("apps/web/bitcafe/agents-frame.tsx");
+  assert.match(frame, /if \(active\) setOpened\(true\);/);
+  assert.match(frame, /if \(!opened\) return null;/);
+  assert.match(frame, /src=\{`\$\{origin\}\/\?bare=1`\}/);
+  assert.match(frame, /className=\{active \? "[^"]*flex-1[^"]*" : "hidden"\}/);
+  assert.match(frame, /shellOrigin\(window\.location\.hostname\)/);
+  assert.doesNotMatch(frame, /postMessage\([^)]*"\*"/);
+  assert.match(read("apps/web/bitcafe/accounts.tsx"), /src=\{`\$\{origin\}\/accounts`\}/);
+  // without the brand pass Agents frames T3 itself; both iframe pages carry the collapsed-sidebar toggle
+  const agentsPage = read("apps/web/bitcafe/agents.tsx");
+  assert.match(agentsPage, /^const KEPT_MOUNTED = false;$/m);
+  assert.match(agentsPage, /KEPT_MOUNTED \? null : origin \?/);
+  assert.match(agentsPage, /src=\{`\$\{origin\}\/\?bare=1`\}/);
+  for (const page of [agentsPage, read("apps/web/bitcafe/accounts.tsx")])
+    assert.match(page, /<CollapsedSidebarToggle \/>/);
+  assert.match(frame, /if \(!sidebarCollapsed\) return null;[\s\S]*<AppSidebarToggleButton \/>/);
+
+  const menu = read("apps/web/bitcafe/bottom-menu.tsx");
+  for (const needle of [
+    "togglePowerKModal(true)",
+    '<WorkspaceMenuRoot variant="top-navigation" />',
+    "<UserMenuRoot />",
+    "href={`/${slug}/accounts`}",
+    "href={`/${slug}/notifications/`}",
+    "setTheme(next);",
+    "postShellTheme(next);",
+    "hidden: !open",
+  ]) {
+    assert.ok(menu.includes(needle), `bottom menu: ${needle}`);
+  }
 });
