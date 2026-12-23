@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """bitcafe_admin: the workspace, a project per hub2 space, and agents with their own API key; each safe to rerun."""
 
+import errno
 import io
+import os
 import threading
 
 import pytest
@@ -12,7 +14,7 @@ from django.db import connection, transaction
 from rest_framework.test import APIClient
 
 from bitcafe.sso import person
-from plane.db.models import Project, ProjectMember, State, User, WorkspaceMember
+from plane.db.models import Profile, Project, ProjectMember, State, User, Workspace, WorkspaceMember
 from plane.db.models.api import APIToken
 
 
@@ -56,6 +58,53 @@ def test_setup_is_idempotent_and_the_key_is_the_only_stdout(settings):
     assert client.get(f"/api/v1/workspaces/bitcafe/projects/{project.id}/pages/").status_code == 200
     client.credentials(HTTP_X_API_KEY=key)
     assert client.get(f"/api/v1/workspaces/bitcafe/projects/{project.id}/pages/").status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_a_key_written_only_in_part_is_not_kept(tmp_path, monkeypatch):
+    from bitcafe.management.commands import bitcafe_admin
+
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    real, calls = os.write, []
+
+    def short(fd, data):  # the first write takes 10 bytes, the next fails (a full disk or a size limit)
+        calls.append(len(data))
+        if len(calls) > 1:
+            raise OSError(errno.EFBIG, "File too large")
+        return real(fd, data[:10])
+
+    monkeypatch.setattr(bitcafe_admin.os, "write", short)
+    with open(tmp_path / "key", "w") as out, pytest.raises(OSError):
+        call_command("bitcafe_admin", "agent", "bitcafe", "a", "--token", stdout=out, stderr=io.StringIO())
+    assert not APIToken.objects.exists() and not User.objects.filter(email="a@agents.bitcafe.invalid").exists()
+    monkeypatch.setattr(bitcafe_admin.os, "write", real)
+    with open(tmp_path / "key2", "w") as out:
+        call_command("bitcafe_admin", "agent", "bitcafe", "a", "--token", stdout=out, stderr=io.StringIO())
+    assert APIToken.objects.get().token == (tmp_path / "key2").read_text().strip()
+
+
+@pytest.mark.django_db
+def test_retire_old_only_ends_keys(settings):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    admin("agent", "bitcafe", "a", "--token")
+    admin("agent", "bitcafe", "a", "--token", "--rotate")
+    WorkspaceMember.objects.filter(member__email="a@agents.bitcafe.invalid").update(is_active=False)
+    admin("agent", "bitcafe", "a", "--retire-old")
+    assert not WorkspaceMember.objects.get(member__email="a@agents.bitcafe.invalid").is_active
+    assert APIToken.objects.filter(is_active=True).count() == 1
+    for bad in (("agent", "bitcafe", "nobody", "--retire-old"), ("agent", "bitcafe", "a", "--retire-old", "--token")):
+        with pytest.raises(CommandError):
+            admin(*bad)
+    assert not User.objects.filter(email="nobody@agents.bitcafe.invalid").exists()
+
+
+@pytest.mark.django_db
+def test_the_first_owner_lands_in_the_workspace(monkeypatch):
+    monkeypatch.setenv("BITCAFE_WORKSPACE_SLUG", "bitcafe")
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    profile = Profile.objects.get(user__email="owner@bitcafe.example")
+    assert profile.is_onboarded and profile.last_workspace_id == Workspace.objects.get(slug="bitcafe").id
 
 
 class Broken(io.StringIO):

@@ -13,6 +13,8 @@ agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bi
                                         every older key. A key whose stdout write fails is never committed.
 """
 
+import io
+import os
 import re
 import uuid
 
@@ -21,7 +23,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.core.validators import validate_email
 from django.db import transaction
 
-from bitcafe.sso import AGENT_DOMAIN, person
+from bitcafe.sso import AGENT_DOMAIN, onboard, person
 from plane.db.models import (
     Profile,
     Project,
@@ -49,6 +51,23 @@ def membership(model, role, **where):
         row.is_active, row.role = True, max(row.role, role)
         row.save(update_fields=["is_active", "role"])
     return row
+
+
+def deliver(stream, text):
+    """Write all of text or raise: a short write to a file or pipe is retried, and a stalled one is an error."""
+    stream.flush()
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, io.UnsupportedOperation):  # an in-memory stream (tests) takes it whole
+        stream.write(text)
+        stream.flush()
+        return
+    data = text.encode()
+    while data:
+        n = os.write(fd, data)
+        if n <= 0:
+            raise OSError("stdout took no bytes")
+        data = data[n:]
 
 
 class Command(BaseCommand):
@@ -92,9 +111,15 @@ class Command(BaseCommand):
         owner = person(owner_email.strip().lower())
         if owner is None:
             raise CommandError(f"{owner_email} may not own a workspace (a bot, an agent or deactivated)")
-        ws, _ = Workspace.objects.select_for_update().get_or_create(slug=slug, defaults={"name": name, "owner": owner})
+        ws, made = Workspace.objects.select_for_update().get_or_create(
+            slug=slug, defaults={"name": name, "owner": owner}
+        )
         if ws.owner_id != owner.id:
             raise CommandError(f"workspace {slug} is owned by someone else: nothing changed")
+        profile = Profile.objects.filter(user=owner).first()
+        if made and profile and not profile.is_onboarded:  # person() ran before the workspace existed
+            onboard(profile, ws)
+            profile.save()
         membership(WorkspaceMember, ADMIN, workspace=ws, member=owner)
         self.stderr.write(f"workspace {ws.slug}: owner {owner.email}")
 
@@ -127,6 +152,14 @@ class Command(BaseCommand):
         ws = self.ws(slug)
         email = f"{login}@{AGENT_DOMAIN}"
         user = User.objects.select_for_update().filter(email=email).first()  # one key change at a time per agent
+        if retire_old:  # only ends keys: never makes the account, nor makes or reactivates a membership
+            if user is None or token:
+                raise CommandError("--retire-old is on its own, for an agent that exists")
+            tokens = APIToken.objects.filter(user=user, is_active=True)
+            newest = tokens.order_by("-created_at").first()
+            n = tokens.exclude(pk=newest.pk).update(is_active=False) if newest else 0
+            self.stderr.write(f"agent {login}: {n} older key(s) ended")
+            return
         if user is None:
             user = User(email=email, username=uuid.uuid4().hex, display_name=login, first_name=login)
             user.set_unusable_password()
@@ -143,19 +176,13 @@ class Command(BaseCommand):
                 raise CommandError(f"no project {key.upper()} in {slug}")
             membership(ProjectMember, MEMBER, workspace=ws, project=p, member=user)
         self.stderr.write(f"agent {login}: {email} in {ws.slug} {' '.join(k.upper() for k in project)}".rstrip())
-        tokens = APIToken.objects.filter(user=user, is_active=True)
         if token:
-            if tokens.exists() and not rotate:
+            if APIToken.objects.filter(user=user, is_active=True).exists() and not rotate:
                 raise CommandError(f"{login} has a key already: pass --rotate to add a new one")
             key = APIToken.objects.create(user=user, workspace=ws, label=TOKEN_LABEL, user_type=0)
-            self.stdout.write(key.token)
-            self.stdout.flush()  # a failed write raises here and the key rolls back with the transaction
+            deliver(getattr(self.stdout, "_out", self.stdout), key.token + "\n")  # raises: the key rolls back
             if rotate:
                 self.stderr.write(f"once the new key is in place: agent {slug} {login} --retire-old")
-        elif retire_old:
-            newest = tokens.order_by("-created_at").first()
-            n = tokens.exclude(pk=newest.pk).update(is_active=False) if newest else 0
-            self.stderr.write(f"agent {login}: {n} older key(s) ended")
 
     def ws(self, slug):
         ws = Workspace.objects.filter(slug=slug).first()

@@ -65,11 +65,16 @@ def _new_user(email, name):
     workspace = Workspace.objects.filter(slug=slug).first() if slug else None
     if workspace:
         WorkspaceMember.objects.create(workspace=workspace, member=user, role=MEMBER)
-        profile.is_onboarded = True
-        profile.last_workspace_id = workspace.id
-        profile.onboarding_step = dict.fromkeys(profile.onboarding_step, True)
+        onboard(profile, workspace)
     profile.save()
     return user
+
+
+def onboard(profile, workspace):
+    """Skip Plane's onboarding: the person lands in the workspace (the caller saves the profile)."""
+    profile.is_onboarded = True
+    profile.last_workspace_id = workspace.id
+    profile.onboarding_step = dict.fromkeys(profile.onboarding_step, True)
 
 
 def person(email, name=""):
