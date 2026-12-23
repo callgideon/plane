@@ -11,6 +11,7 @@ from django.core.management.base import CommandError
 from django.db import connection, transaction
 from rest_framework.test import APIClient
 
+from bitcafe.sso import person
 from plane.db.models import Project, ProjectMember, State, User, WorkspaceMember
 from plane.db.models.api import APIToken
 
@@ -44,6 +45,9 @@ def test_setup_is_idempotent_and_the_key_is_the_only_stdout(settings):
         admin("agent", "bitcafe", "wb-bitcafe", "--token")  # one key unless --rotate
     new, _ = admin("agent", "bitcafe", "wb-bitcafe", "--token", "--rotate")
     assert APIToken.objects.get(token=key).is_active  # the old key works until the new one is in place
+    APIToken.objects.filter(token=key).update(label="renamed in Plane")  # a label never hides a key
+    with pytest.raises(CommandError):
+        admin("agent", "bitcafe", "wb-bitcafe", "--token")
     admin("agent", "bitcafe", "wb-bitcafe", "--retire-old")
     assert not APIToken.objects.get(token=key).is_active and APIToken.objects.get(token=new.strip()).is_active
 
@@ -132,6 +136,8 @@ def test_a_rerun_never_hands_a_workspace_to_someone_else_and_deactivated_agents_
     assert APIClient().get("/api/users/me/", **gate).status_code == 403
     assert not User.objects.filter(email="b@agents.bitcafe.invalid").exists()
     assert admin("agent", "bitcafe", "b", "--token")[0].strip()
+    assert person("Mixed@AGENTS.bitcafe.invalid") is None
+    assert not User.objects.filter(email="mixed@agents.bitcafe.invalid").exists()
 
 
 @pytest.mark.django_db
@@ -140,6 +146,9 @@ def test_refusals():
         admin("project", "nope", "WB", "x")
     admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
     for bad in (
+        ("workspace", "bad/slug", "x", "owner@bitcafe.example"),
+        ("workspace", "god-mode", "x", "owner@bitcafe.example"),
+        ("workspace", "other", "x", "bad-email"),
         ("project", "bitcafe", "1X", "x"),
         ("agent", "bitcafe", "Bad Login"),
         ("agent", "bitcafe", "a", "--project", "ZZ"),

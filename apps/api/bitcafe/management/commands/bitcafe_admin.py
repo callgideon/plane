@@ -16,7 +16,9 @@ agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bi
 import re
 import uuid
 
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
+from django.core.validators import validate_email
 from django.db import transaction
 
 from bitcafe.sso import AGENT_DOMAIN, person
@@ -32,11 +34,13 @@ from plane.db.models import (
 )
 from plane.db.models.api import APIToken
 from plane.db.models.state import DEFAULT_STATES
+from plane.utils.constants import RESTRICTED_WORKSPACE_SLUGS
 
 ADMIN, MEMBER = 20, 15
 LOGIN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 KEY = re.compile(r"[A-Z][A-Z0-9]{0,11}")
-TOKEN_LABEL = "bitcafe"
+SLUG = re.compile(r"[a-zA-Z0-9_-]{1,48}")  # as Plane's own WorkSpaceSerializer allows
+TOKEN_LABEL = "bitcafe"  # only names new keys: every active key of an agent counts, whatever its label
 
 
 def membership(model, role, **where):
@@ -79,6 +83,12 @@ class Command(BaseCommand):
     }
 
     def workspace(self, slug, name, owner_email):
+        if not SLUG.fullmatch(slug) or slug in RESTRICTED_WORKSPACE_SLUGS:
+            raise CommandError("slug is letters, digits, - and _, and not one Plane reserves")
+        try:
+            validate_email(owner_email.strip())
+        except ValidationError:
+            raise CommandError(f"{owner_email!r} is not an email address") from None
         owner = person(owner_email.strip().lower())
         if owner is None:
             raise CommandError(f"{owner_email} may not own a workspace (a bot, an agent or deactivated)")
@@ -133,7 +143,7 @@ class Command(BaseCommand):
                 raise CommandError(f"no project {key.upper()} in {slug}")
             membership(ProjectMember, MEMBER, workspace=ws, project=p, member=user)
         self.stderr.write(f"agent {login}: {email} in {ws.slug} {' '.join(k.upper() for k in project)}".rstrip())
-        tokens = APIToken.objects.filter(user=user, label=TOKEN_LABEL, is_active=True)
+        tokens = APIToken.objects.filter(user=user, is_active=True)
         if token:
             if tokens.exists() and not rotate:
                 raise CommandError(f"{login} has a key already: pass --rotate to add a new one")
