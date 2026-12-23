@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """bitcafe's setup of Plane, for whiteboard systems/plane's runbook. Each subcommand is safe to run again.
 
-workspace <slug> <name> <owner-email>   the one workspace; the owner (created as bitcafe/sso.py would) is its admin
+workspace <slug> <name> <owner-email>   the one workspace and Plane Instance setup; the owner (created as
+                                        bitcafe/sso.py would) is workspace and instance admin
 project <slug> <KEY> <name>             a project per hub2 space, keyed by the space's team key; the owner is admin
 agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bitcafe.invalid, no password, not a
                                         bot so it can be an assignee) as a member of the workspace and the projects.
@@ -16,12 +17,15 @@ agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bi
 import io
 import os
 import re
+import secrets
 import uuid
 
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import connection, transaction
+from django.utils import timezone
 
 from bitcafe.sso import AGENT_DOMAIN, onboard, person
 from plane.db.models import (
@@ -36,6 +40,7 @@ from plane.db.models import (
 )
 from plane.db.models.api import APIToken
 from plane.db.models.state import DEFAULT_STATES
+from plane.license.models import Instance, InstanceAdmin
 from plane.utils.constants import RESTRICTED_WORKSPACE_SLUGS
 
 ADMIN, MEMBER = 20, 15
@@ -51,6 +56,66 @@ def membership(model, role, **where):
         row.is_active, row.role = True, max(row.role, role)
         row.save(update_fields=["is_active", "role"])
     return row
+
+
+def _clear_instance_cache():
+    try:
+        if hasattr(cache, "delete_pattern"):
+            cache.delete_pattern("*/api/instances/*")
+        else:
+            cache.delete_many(["/api/instances/", "/api/instances/admins/"])
+    except Exception:
+        pass
+
+
+def setup_instance(name, owner):
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('bitcafe_admin.instance'))")
+    app_version = os.environ.get("APP_VERSION", "").strip()
+    version = app_version[1:] if app_version[:1] == "v" and app_version[1:2].isdigit() else app_version
+    inst = Instance.objects.select_for_update().first()
+    if inst is None:
+        inst = Instance.objects.create(
+            instance_name=name,
+            instance_id=secrets.token_hex(12),
+            current_version=version,
+            latest_version=version,
+            last_checked_at=timezone.now(),
+            is_test=os.environ.get("IS_TEST", "0") == "1",
+            is_setup_done=True,
+            is_signup_screen_visited=True,
+            is_telemetry_enabled=False,
+            is_support_required=False,
+        )
+    else:
+        inst.instance_name = name
+        inst.is_setup_done = True
+        inst.is_signup_screen_visited = True
+        inst.is_telemetry_enabled = False
+        inst.is_support_required = False
+        inst.save(
+            update_fields=[
+                "instance_name",
+                "is_setup_done",
+                "is_signup_screen_visited",
+                "is_telemetry_enabled",
+                "is_support_required",
+                "updated_at",
+            ]
+        )
+    ia, created = InstanceAdmin.all_objects.select_for_update().get_or_create(
+        instance=inst,
+        user=owner,
+        defaults={"role": ADMIN, "is_verified": True},
+    )
+    if not created and (ia.deleted_at is not None or ia.role < ADMIN or not ia.is_verified):
+        ia.deleted_at = None
+        ia.role = max(ia.role, ADMIN)
+        ia.is_verified = True
+        ia.save(update_fields=["deleted_at", "role", "is_verified", "updated_at"])
+    _clear_instance_cache()
+    transaction.on_commit(_clear_instance_cache)
 
 
 def deliver(stream, text):
@@ -121,6 +186,7 @@ class Command(BaseCommand):
             onboard(profile, ws)
             profile.save()
         membership(WorkspaceMember, ADMIN, workspace=ws, member=owner)
+        setup_instance(name, owner)
         self.stderr.write(f"workspace {ws.slug}: owner {owner.email}")
 
     def project(self, slug, key, name):

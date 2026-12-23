@@ -8,6 +8,7 @@ import os
 import threading
 
 import pytest
+from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
@@ -16,6 +17,7 @@ from rest_framework.test import APIClient
 from bitcafe.sso import person
 from plane.db.models import Profile, Project, ProjectMember, State, User, Workspace, WorkspaceMember
 from plane.db.models.api import APIToken
+from plane.license.models import Instance, InstanceAdmin
 
 
 def admin(*args):
@@ -27,11 +29,23 @@ def admin(*args):
 @pytest.mark.django_db
 def test_setup_is_idempotent_and_the_key_is_the_only_stdout(settings):
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    cache.clear()
     for _ in range(2):
         assert admin("workspace", "bitcafe", "Bitcafe", "Owner@Bitcafe.Example")[0] == ""
         assert admin("project", "bitcafe", "wb", "Whiteboard")[0] == ""
         assert admin("agent", "bitcafe", "wb-bitcafe", "--project", "WB")[0] == ""
     owner = User.objects.get(email="owner@bitcafe.example")
+    inst_resp = APIClient().get("/api/instances/")
+    assert inst_resp.status_code == 200
+    inst_data = inst_resp.json()["instance"]
+    assert inst_data["is_setup_done"] is True
+    assert inst_data["is_signup_screen_visited"] is True
+    assert inst_data["is_telemetry_enabled"] is False
+    assert inst_data["is_support_required"] is False
+    assert inst_data["instance_name"] == "Bitcafe"
+    inst = Instance.objects.get()
+    ia = InstanceAdmin.objects.get(instance=inst, user=owner)
+    assert ia.role == 20 and ia.is_verified is True and InstanceAdmin.objects.count() == 1
     project = Project.objects.get(identifier="WB")
     assert State.objects.filter(project=project).count() > 0
     assert ProjectMember.objects.get(project=project, member=owner).role == 20
@@ -107,6 +121,43 @@ def test_the_first_owner_lands_in_the_workspace(monkeypatch):
     assert profile.is_onboarded and profile.last_workspace_id == Workspace.objects.get(slug="bitcafe").id
 
 
+@pytest.mark.django_db
+def test_workspace_marks_existing_instance_setup_done_and_clears_cached_get(
+    settings, monkeypatch, django_capture_on_commit_callbacks
+):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    cache.clear()
+    monkeypatch.delenv("PLANE_ALLOW_UPDATES", raising=False)
+    monkeypatch.delenv("PLANE_ALLOW_TELEMETRY", raising=False)
+    call_command("register_instance", "machine-sig", stdout=io.StringIO())
+    existing = Instance.objects.get()
+    before = APIClient().get("/api/instances/").json()["instance"]
+    assert before["is_setup_done"] is False and before["is_telemetry_enabled"] is True
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")[0] == ""
+    after = APIClient().get("/api/instances/").json()["instance"]
+    assert after["id"] == str(existing.id)
+    assert after["is_setup_done"] is True
+    assert after["is_signup_screen_visited"] is True
+    assert after["is_telemetry_enabled"] is False
+    assert after["is_support_required"] is False
+    assert after["instance_name"] == "Bitcafe"
+
+    owner = User.objects.get(email="owner@bitcafe.example")
+    ia = InstanceAdmin.objects.get(instance=existing, user=owner)
+    assert ia.role == 20 and ia.is_verified is True
+
+    # Soft-deleted or unverified InstanceAdmin rows recover cleanly on rerun without IntegrityError.
+    InstanceAdmin.objects.filter(pk=ia.pk).update(is_verified=False)
+    InstanceAdmin.objects.filter(pk=ia.pk).delete()
+    assert not InstanceAdmin.objects.filter(user=owner).exists()
+    with django_capture_on_commit_callbacks(execute=True):
+        assert admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")[0] == ""
+    ia = InstanceAdmin.objects.get(instance=existing, user=owner)
+    assert ia.role == 20 and ia.is_verified is True and Instance.objects.count() == 1
+
+
 class Broken(io.StringIO):
     def flush(self):
         raise OSError("no space left on device")
@@ -172,8 +223,10 @@ def test_a_rerun_never_hands_a_workspace_to_someone_else_and_deactivated_agents_
     settings.WEB_URL = "https://plane.bitcafe.example"
     admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
     with pytest.raises(CommandError):
-        admin("workspace", "bitcafe", "Bitcafe", "other@bitcafe.example")
+        admin("workspace", "bitcafe", "Other", "other@bitcafe.example")
     assert not User.objects.filter(email="other@bitcafe.example").exists()
+    assert Instance.objects.get().instance_name == "Bitcafe"
+    assert InstanceAdmin.objects.count() == 1
     admin("agent", "bitcafe", "a")
     User.objects.filter(email="a@agents.bitcafe.invalid").update(is_active=False)
     with pytest.raises(CommandError):
