@@ -64,6 +64,7 @@ copies = {
     "copy behind its upstream": (within, 1, SEAMS + COPY.format("0" * 40)),
     "copy pin too short": (within, 1, SEAMS + COPY.format("0" * 39)),
     "copy pin too long": (within, 1, SEAMS + COPY.format("0" * 41)),
+    "copy row without its last bar": (within, 1, SEAMS + COPY.format("abc").replace("abc |", "abc")),
 }
 failed = [name for name, (change, want) in cases.items() if run(change) != want]
 failed += [name for name, (change, want, seams) in copies.items() if run(change, seams) != want]

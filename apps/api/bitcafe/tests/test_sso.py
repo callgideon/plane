@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Single sign-in through the gate (bitcafe/sso.py), driven through Django's whole middleware chain."""
 
+from importlib import import_module
+
 import pytest
+from django.conf import settings as django_settings
 from django.test import Client
 
 from plane.db.models import Profile, User, Workspace, WorkspaceMember
@@ -78,8 +81,11 @@ def test_refused_people(env):
     assert me(Client(), **gate(email="bot@bitcafe.example"))[0] == 403
     c = Client()
     assert me(c, **gate(email="gone@bitcafe.example"))[0] == 200
+    key = c.session.session_key
     User.objects.filter(email="gone@bitcafe.example").update(is_active=False)
     assert me(c, **gate(email="gone@bitcafe.example"))[0] == 403
+    # the deactivated account's session is gone, not only refused
+    assert not import_module(django_settings.SESSION_ENGINE).SessionStore().exists(key)
     assert me(Client(), **gate(email="x" * 250 + "@bitcafe.example"))[0] == 403
 
 

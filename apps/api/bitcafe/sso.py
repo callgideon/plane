@@ -99,6 +99,8 @@ class GateSignIn:
             return self.get_response(request)
         if signed_in:
             logout(request)
+        elif request.session.get("_auth_user_id"):  # a session whose account Django no longer accepts (deactivated)
+            request.session.flush()
         if not email:
             return HttpResponseForbidden("bitcafe sign-in: no person on this request")
         page = request.method in ("GET", "HEAD")  # only a page load signs in

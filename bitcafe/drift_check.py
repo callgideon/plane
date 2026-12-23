@@ -24,7 +24,7 @@ for line in Path("bitcafe/SEAMS.md").read_text().splitlines():
     m = re.match(r"\|\s*`([^`]+)`\s*\|\s*(\d+)\s*\|", line)
     if m:
         budget[m[1]] = int(m[2])
-    m = re.match(r"\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*([^|]*?)\s*\|", line)
+    m = re.match(r"\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*([^|]*?)\s*(\||$)", line)
     if m:
         if not re.fullmatch(r"[0-9a-f]{40}", m[3]):
             sys.exit(f"bitcafe/SEAMS.md: copy {m[1]} pins {m[3]!r}, not a 40-hex blob id")
