@@ -54,6 +54,37 @@ export function isAgentsPath(pathname: string, slug: string): boolean {
 }
 
 /** Light or dark for a Plane theme name (contrast variants count as their base; anything else is dark). */
+type TSidebar = { sidebarCollapsed: boolean | undefined; toggleSidebar: (collapsed?: boolean) => void };
+const ASIDE = "bitcafe:sidebar-aside";
+
+/**
+ * Agents has T3's own thread list, so on the way in Plane's sidebar steps aside once; the cleanup it returns, run
+ * on the way out, brings it back if it is still the one we closed. Reopening it on Agents (seen through `watch`)
+ * hands it back to the person, and a later collapse stays theirs. The session flag carries the aside across a
+ * reload on Agents. `wide` is false below 768px, where Plane keeps the sidebar closed itself.
+ */
+export function asideSidebar(
+  theme: TSidebar,
+  storedCollapsed: boolean,
+  session: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+  wide: () => boolean,
+  watch: (onChange: (collapsed: boolean | undefined) => void) => () => void
+): () => void {
+  if (!(theme.sidebarCollapsed ?? storedCollapsed)) {
+    theme.toggleSidebar(true);
+    session.setItem(ASIDE, "1");
+  }
+  const stop = watch((collapsed) => {
+    if (!collapsed) session.removeItem(ASIDE);
+  });
+  return () => {
+    stop();
+    if (session.getItem(ASIDE) !== "1") return;
+    session.removeItem(ASIDE);
+    if (theme.sidebarCollapsed && wide()) theme.toggleSidebar(false);
+  };
+}
+
 export function modeOf(theme: string | undefined): Mode {
   return (theme ?? "").includes("light") ? "light" : "dark";
 }

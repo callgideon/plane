@@ -8,6 +8,7 @@
 // every other page, so coming back is instant and T3's socket never reconnects. The same origin is the only one we
 // post theme messages to and take search messages from.
 import { useEffect, useState } from "react";
+import { reaction } from "mobx";
 import { observer } from "mobx-react";
 import { useParams, usePathname } from "next/navigation";
 import { PageHead } from "@/components/core/page-title";
@@ -15,7 +16,7 @@ import { AppSidebarToggleButton } from "@/components/sidebar/sidebar-toggle-butt
 import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { usePowerK } from "@/hooks/store/use-power-k";
 import { Problem } from "./common";
-import { isAgentsPath, isSearchMessage, modeOf, postTheme, shellOrigin } from "./theme-sync";
+import { asideSidebar, isAgentsPath, isSearchMessage, modeOf, postTheme, shellOrigin } from "./theme-sync";
 import type { Mode } from "./theme-sync";
 
 /** The Bitcafe app origin for this page, or null when Plane is not served at <label>.<parent domain>. */
@@ -58,27 +59,20 @@ export const CollapsedSidebarToggle = observer(function CollapsedSidebarToggle()
   );
 });
 
-const ASIDE = "bitcafe_sidebar_aside";
-
-/**
- * T3 has its own thread list, so on the way into Agents Plane's sidebar steps aside once (it can be reopened
- * there at will), and on the way out it comes back if it is still the one we closed. A session flag carries
- * that across a reload on Agents. Below 768px Plane keeps the sidebar closed itself, so nothing reopens it.
- */
+/** On Agents, Plane's sidebar steps aside for T3's own thread list (asideSidebar has the rules). */
 export function useSidebarAsideOnAgents() {
   const theme = useAppTheme();
-  useEffect(() => {
-    const collapsed = theme.sidebarCollapsed ?? localStorage.getItem("app_sidebar_collapsed") === "true";
-    if (!collapsed) {
-      theme.toggleSidebar(true);
-      sessionStorage.setItem(ASIDE, "1");
-    }
-    return () => {
-      if (sessionStorage.getItem(ASIDE) !== "1") return;
-      sessionStorage.removeItem(ASIDE);
-      if (theme.sidebarCollapsed && window.innerWidth >= 768) theme.toggleSidebar(false);
-    };
-  }, [theme]);
+  useEffect(
+    () =>
+      asideSidebar(
+        theme,
+        localStorage.getItem("app_sidebar_collapsed") === "true",
+        sessionStorage,
+        () => window.innerWidth >= 768,
+        (onChange) => reaction(() => theme.sidebarCollapsed, onChange)
+      ),
+    [theme]
+  );
 }
 
 /** A page that is one framed Bitcafe app path (Accounts, Alerts), full-bleed. */

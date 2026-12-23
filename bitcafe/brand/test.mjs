@@ -719,6 +719,82 @@ test("single shell helpers: Agents path, theme mode, theme posts pinned to the a
   assert.equal(isSearchMessage({ ...ok, data: "bitcafe:search" }, origin, [t3]), false);
 });
 
+test("asideSidebar: Agents moves Plane's sidebar aside once, and gives it back unless the person took it", async () => {
+  const { asideSidebar } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  const make = (collapsed) => {
+    const listeners = new Set();
+    const theme = {
+      sidebarCollapsed: collapsed,
+      toggleSidebar(c) {
+        this.sidebarCollapsed = c === undefined ? !this.sidebarCollapsed : c;
+        for (const fn of listeners) fn(this.sidebarCollapsed);
+      },
+    };
+    const store = new Map();
+    const session = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    };
+    // the listener is subscribed after asideSidebar's own collapse, as mobx's reaction only sees later changes
+    const watch = (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    };
+    return { theme, session, watch, listeners };
+  };
+  const wide = () => true;
+
+  // open sidebar: collapsed on the way in, reopened on the way out
+  let t = make(false);
+  let leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  assert.equal(t.theme.sidebarCollapsed, true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+  assert.equal(t.listeners.size, 0, "unsubscribed");
+
+  // already collapsed by the person: left alone both ways
+  t = make(true);
+  asideSidebar(t.theme, true, t.session, wide, t.watch)();
+  assert.equal(t.theme.sidebarCollapsed, true);
+
+  // the person reopens it on Agents, then collapses it again: leaving keeps their choice
+  t = make(false);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  t.theme.toggleSidebar(false);
+  t.theme.toggleSidebar(true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, true);
+
+  // reopened on Agents and left open: stays open
+  t = make(false);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  t.theme.toggleSidebar(false);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+
+  // a reload on Agents: the store starts collapsed from localStorage, the session flag still brings it back
+  t = make(false);
+  asideSidebar(t.theme, false, t.session, wide, t.watch); // first load, page unloaded without cleanup
+  const reloaded = { ...make(undefined), session: t.session };
+  leave = asideSidebar(reloaded.theme, true, reloaded.session, wide, reloaded.watch);
+  reloaded.theme.sidebarCollapsed = true; // the store wrapper's localStorage read
+  leave();
+  assert.equal(reloaded.theme.sidebarCollapsed, false);
+
+  // first load straight into Agents, store not hydrated yet, nothing stored: collapsed, then given back
+  t = make(undefined);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  assert.equal(t.theme.sidebarCollapsed, true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+
+  // below 768px nothing reopens it
+  t = make(false);
+  asideSidebar(t.theme, false, t.session, () => false, t.watch)();
+  assert.equal(t.theme.sidebarCollapsed, true);
+});
+
 test("single shell wiring: routes, Agents first in the sidebar, kept-mounted frame, bottom menu", () => {
   const read = (rel) => fs.readFileSync(path.join(DEFAULT_REPO_ROOT, rel), "utf8");
   const routes = read("apps/web/app/routes/extended.ts");
@@ -759,6 +835,7 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
   assert.match(frame, /className="absolute top-1\/2 left-0 [^"]*-translate-y-1\/2[^"]*rounded-r-md/);
   // Agents moves Plane's sidebar aside on the way in and brings it back on the way out
   assert.match(agentsPage, /useSidebarAsideOnAgents\(\);/);
+  assert.match(frame, /asideSidebar\(\s*theme,[\s\S]*reaction\(\(\) => theme\.sidebarCollapsed, onChange\)/);
 
   // hub pages: no header bar, the collapsed-sidebar tab inside their content
   const common = read("apps/web/bitcafe/common.tsx");
