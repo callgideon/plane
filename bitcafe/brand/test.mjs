@@ -795,6 +795,39 @@ test("asideSidebar: Agents moves Plane's sidebar aside once, and gives it back u
   assert.equal(t.theme.sidebarCollapsed, true);
 });
 
+test("appHeaderMode hides redundant section headers, keeps compact project actions, and preserves browse", async () => {
+  const { appHeaderMode } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  for (const p of [
+    "/bitcafe",
+    "/bitcafe/",
+    "/bitcafe/profile/user-1",
+    "/bitcafe/drafts",
+    "/bitcafe/stickies",
+    "/bitcafe/analytics/work-items",
+    "/bitcafe/workspace-views/assigned",
+    "/bitcafe/active-cycles",
+  ]) {
+    assert.equal(appHeaderMode(p, "bitcafe"), "hidden", p);
+  }
+  for (const p of ["/bitcafe/settings", "/bitcafe/settings/", "/bitcafe/settings/members", "/bitcafe/settings/projects/p1/features"]) {
+    assert.equal(appHeaderMode(p, "bitcafe"), "none", p);
+  }
+  for (const p of [
+    "/bitcafe/projects",
+    "/bitcafe/projects/",
+    "/bitcafe/projects/p1/issues",
+    "/bitcafe/projects/p1/modules",
+    "/bitcafe/projects/p1/views",
+    "/bitcafe/projects/p1/pages",
+    "/bitcafe/projects/p1/cycles",
+  ]) {
+    assert.equal(appHeaderMode(p, "bitcafe"), "actions", p);
+  }
+  assert.equal(appHeaderMode("/bitcafe/browse/WB-14", "bitcafe"), "full");
+  assert.equal(appHeaderMode("/profile", ""), "full");
+  assert.equal(appHeaderMode("/other/projects", "bitcafe"), "full");
+});
+
 test("single shell wiring: routes, Agents first in the sidebar, kept-mounted frame, bottom menu", () => {
   const read = (rel) => fs.readFileSync(path.join(DEFAULT_REPO_ROOT, rel), "utf8");
   const routes = read("apps/web/app/routes/extended.ts");

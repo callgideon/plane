@@ -88,6 +88,56 @@
   ],
   "overrides": [
     {
+      "file": "apps/web/components/core/app-header.tsx",
+      "expectBefore": "export const AppHeader",
+      "lines": [
+        "/**",
+        " * Copyright (c) 2023-present Plane Software, Inc. and contributors",
+        " * SPDX-License-Identifier: AGPL-3.0-only",
+        " * See the LICENSE file for details.",
+        " */",
+        "",
+        "import type { ReactNode } from \"react\";",
+        "import { observer } from \"mobx-react\";",
+        "import { usePathname } from \"next/navigation\";",
+        "import { useParams } from \"react-router\";",
+        "// plane imports",
+        "import { Row } from \"@plane/blocks/layout\";",
+        "// components",
+        "import { cn } from \"@plane/utils\";",
+        "import { CollapsedSidebarToggle } from \"@/bitcafe/agents-frame\";",
+        "import { appHeaderMode } from \"@/bitcafe/theme-sync\";",
+        "import { ExtendedAppHeader } from \"@/components/common/extended-app-header\";",
+        "",
+        "export interface AppHeaderProps {",
+        "  header: ReactNode;",
+        "  mobileHeader?: ReactNode;",
+        "  className?: string;",
+        "  rowClassName?: string;",
+        "}",
+        "",
+        "export const AppHeader = observer(function AppHeader(props: AppHeaderProps) {",
+        "  const { header, mobileHeader, className, rowClassName } = props;",
+        "  const { workspaceSlug } = useParams();",
+        "  const pathname = usePathname() ?? \"\";",
+        "  const mode = appHeaderMode(pathname, workspaceSlug?.toString() ?? \"\");",
+        "",
+        "  if (mode === \"none\") return null;",
+        "  if (mode === \"hidden\") return <CollapsedSidebarToggle />;",
+        "",
+        "  return (",
+        "    <div data-bitcafe-header={mode} className={cn(\"z-[18]\", className)}>",
+        "      <Row className={cn(\"flex h-10 w-full items-center gap-2 border-b border-subtle bg-surface-1\", rowClassName)}>",
+        "        <ExtendedAppHeader header={header} />",
+        "      </Row>",
+        "      {/* eslint-disable-next-line oxc/const-comparisons */}",
+        "      {mobileHeader && mobileHeader}",
+        "    </div>",
+        "  );",
+        "});"
+      ]
+    },
+    {
       "file": "apps/web/app/(all)/[workspaceSlug]/(projects)/star-us-link.tsx",
       "expectBefore": "export function StarUsOnGitHubLink",
       "lines": [
@@ -1273,6 +1323,20 @@
       "find": "\\n *<Collapsible\\n *placement=\"sidebar\"[\\s\\S]*?</Collapsible>",
       "replace": "",
       "afterCheck": "!<Collapsible"
+    },
+    {
+      "id": "blocks-header-left-attr",
+      "file": "packages/blocks/src/layout/header/header.tsx",
+      "find": "function LeftItem\\(props: HeaderProps\\) \\{\\n  return \\(\\n    <div\\n      className=\\{cn\\(",
+      "replace": "function LeftItem(props: HeaderProps) {\n  return (\n    <div\n      data-bitcafe-header-left=\"\"\n      className={cn(",
+      "afterCheck": "data-bitcafe-header-left=\"\""
+    },
+    {
+      "id": "web-settings-flush",
+      "file": "apps/web/app/(all)/[workspaceSlug]/(settings)/layout.tsx",
+      "find": "size-full overflow-hidden rounded-lg border border-subtle\"",
+      "replace": "size-full overflow-hidden\"",
+      "afterCheck": "!rounded-lg border border-subtle"
     }
   ],
   "sourceLineRules": [

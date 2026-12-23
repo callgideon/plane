@@ -87,3 +87,14 @@
 :root[data-theme="dark-contrast"] {
   color-scheme: dark !important;
 }
+
+/* On project views, hide the redundant left breadcrumb inside AppHeader while keeping the right action toolbar. */
+[data-bitcafe-header="actions"] [data-bitcafe-header-left] {
+  display: none;
+}
+[data-bitcafe-header="actions"] [data-bitcafe-header-left] + div {
+  margin-left: auto;
+}
+[data-bitcafe-header="actions"]:has([data-bitcafe-header-left]:only-child):not(:has(button)) {
+  display: none;
+}
