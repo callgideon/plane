@@ -19,6 +19,7 @@ jobs:
           fetch-depth: 0
       - run: git fetch --tags --force origin
       - run: python3 bitcafe/drift_check.py
+      - run: python3 bitcafe/test_drift_check.py
 
   api-tests:
     runs-on: ubuntu-latest

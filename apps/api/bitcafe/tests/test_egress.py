@@ -10,7 +10,12 @@ from bitcafe import egress
 
 @pytest.fixture
 def no_network(monkeypatch):
+    # Upstream code catches exceptions around its calls, so a raise alone could pass; every call is recorded
+    # and the test fails at teardown if there was one.
+    calls = []
+
     def trip(*a, **k):
+        calls.append(a)
         raise AssertionError("a network call was made")
 
     import requests
@@ -22,6 +27,8 @@ def no_network(monkeypatch):
     monkeypatch.setattr(telemetry_metrics, "_create_otlp_metric_exporter", trip)
     for name in egress.NAMES:
         monkeypatch.delenv(f"PLANE_ALLOW_{name.upper()}", raising=False)
+    yield calls
+    assert calls == [], f"network calls made: {calls}"
 
 
 @pytest.mark.unit
@@ -73,6 +80,6 @@ def test_link_preview_fetches_nothing(no_network, monkeypatch):
     monkeypatch.setattr(
         work_item_link_task,
         "crawl_work_item_link_title_and_favicon",
-        lambda url: (_ for _ in ()).throw(AssertionError("crawled")),
+        lambda url: no_network.append(url) or {},
     )
     work_item_link_task.crawl_work_item_link_title("00000000-0000-0000-0000-000000000000", "https://example.com/")

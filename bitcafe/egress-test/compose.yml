@@ -6,8 +6,8 @@ x-net: &net
 
 x-app: &app
   <<: *net
-  build: { context: ../../apps/api, dockerfile: Dockerfile.api }
   image: bitcafe-plane-backend:egress-test
+  pull_policy: never  # built once, by the migrator service below
   environment:
     SECRET_KEY: egress-test-secret-key-not-used-anywhere-else
     DATABASE_URL: postgresql://plane:plane@plane-db:5432/plane
@@ -59,6 +59,7 @@ services:
     environment: { MINIO_ROOT_USER: egresstest, MINIO_ROOT_PASSWORD: egresstest-secret }
   migrator:
     <<: *app
+    build: { context: ../../apps/api, dockerfile: Dockerfile.api }
     command: ./bin/docker-entrypoint-migrator.sh
     depends_on: [plane-db, plane-redis]
   api:

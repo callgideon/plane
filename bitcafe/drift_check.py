@@ -25,7 +25,10 @@ for row in out.splitlines():
     added, removed, path = row.split("\t")
     if ours.search(path):
         continue
-    n = (int(added) if added != "-" else 0) + (int(removed) if removed != "-" else 0)
+    if added == "-":  # git counts no lines in a binary change, so no budget can bound it
+        bad.append(f"{path}: binary change to an upstream file")
+        continue
+    n = int(added) + int(removed)
     if path not in budget:
         bad.append(f"{path}: upstream file changed ({n} lines) but not a seam in bitcafe/SEAMS.md")
     elif n > budget[path]:
