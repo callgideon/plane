@@ -201,7 +201,8 @@ function AskCard({
   const [text, setText] = useState("");
   // a retry of the same answer keeps its idem; a different answer gets a new one
   const tried = useRef<{ key: string; idem: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false); // also stays on once answered: the card is locked until the list drops it
+  const [answered, setAnswered] = useState(false);
   const send = async (answer: { text?: string; option?: string }) => {
     setBusy(true);
     const key = JSON.stringify(answer);
@@ -209,11 +210,10 @@ function AskCard({
     try {
       await hub.call(workspaceSlug, "answer", { space, ask: ask.id, idem: tried.current.idem, ...answer });
       tried.current = null;
-      setText((t) => (answer.text !== undefined && t === answer.text ? "" : t));
+      setAnswered(true);
       onDone();
     } catch (e) {
       setToast({ type: "error", title: "The answer was not sent", message: errorText(e as HubError) });
-    } finally {
       setBusy(false);
     }
   };
@@ -224,8 +224,10 @@ function AskCard({
         <Who id={ask.from} size="xs" />
         <span className="text-body-xs-medium text-primary">{ask.from}</span>
         {ask.channel ? <span className="text-caption-sm-regular text-tertiary">in #{ask.channel}</span> : null}
-        <span className={`ml-auto text-caption-sm-regular ${ask.overdue ? "text-danger-primary" : "text-tertiary"}`}>
-          {ask.overdue ? "overdue" : `due ${timeAgo(ask.deadline)}`}
+        <span
+          className={`ml-auto text-caption-sm-regular ${ask.overdue && !answered ? "text-danger-primary" : "text-tertiary"}`}
+        >
+          {answered ? "answered" : ask.overdue ? "overdue" : `due ${timeAgo(ask.deadline)}`}
         </span>
       </div>
       <Body text={ask.body} />
