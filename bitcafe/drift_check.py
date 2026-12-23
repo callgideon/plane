@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026-present Cambria Research and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Seam check: against the upstream tag in bitcafe/BASE, every changed file is ours (a path with a
+`bitcafe` folder, or .github/workflows/bitcafe*.yml) or a seam listed in bitcafe/SEAMS.md, changed by
+no more lines (added + removed) than its budget there. Run from the repo root; exits 1 on drift."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+base = Path("bitcafe/BASE").read_text().strip()
+budget = {}
+for line in Path("bitcafe/SEAMS.md").read_text().splitlines():
+    m = re.match(r"\|\s*`([^`]+)`\s*\|\s*(\d+)\s*\|", line)
+    if m:
+        budget[m[1]] = int(m[2])
+
+ours = re.compile(r"(^|/)bitcafe/|^\.github/workflows/bitcafe[^/]*\.yml$")
+out = subprocess.run(["git", "diff", "--numstat", "--no-renames", f"{base}...HEAD"], check=True,
+                     capture_output=True, text=True).stdout
+bad = []
+for row in out.splitlines():
+    added, removed, path = row.split("\t")
+    if ours.search(path):
+        continue
+    n = (int(added) if added != "-" else 0) + (int(removed) if removed != "-" else 0)
+    if path not in budget:
+        bad.append(f"{path}: upstream file changed ({n} lines) but not a seam in bitcafe/SEAMS.md")
+    elif n > budget[path]:
+        bad.append(f"{path}: {n} lines changed, its seam budget is {budget[path]}")
+for path in sorted(set(budget) - {r.split("\t")[2] for r in out.splitlines()}):
+    bad.append(f"{path}: listed in bitcafe/SEAMS.md but unchanged (drop it)")
+print("\n".join(bad) or f"ok: {len(budget)} seams within budget against {base}")
+sys.exit(1 if bad else 0)

@@ -1,0 +1,46 @@
+# bitcafe's checks for the fork: seams within budget, our unit tests, and the no-phone-home test.
+name: bitcafe
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seams:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git fetch --tags --force origin
+      - run: python3 bitcafe/drift_check.py
+
+  api-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.21"
+      - run: uv sync --frozen
+      - run: uv run --frozen ruff check bitcafe && uv run --frozen ruff format --check bitcafe
+      - run: uv run --frozen pytest bitcafe/tests -p no:cacheprovider
+        env:
+          SECRET_KEY: ci-only
+          DATABASE_URL: postgresql://x:x@127.0.0.1:1/x
+          REDIS_URL: redis://127.0.0.1:1/
+
+  no-phone-home:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: bitcafe/egress-test/run.sh

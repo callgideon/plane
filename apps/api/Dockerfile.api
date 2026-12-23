@@ -67,6 +67,7 @@ RUN rm -rf /usr/local/lib/python3.12/site-packages/pip \
 # Add in Django deps and generate Django's static files
 COPY manage.py manage.py
 COPY plane plane/
+COPY bitcafe bitcafe/
 COPY templates templates/
 
 RUN apk --no-cache add "bash~=5.3"

@@ -15,6 +15,7 @@ from django.utils import timezone
 # Module imports
 from plane.license.models import Instance, InstanceEdition
 from plane.license.bgtasks.telemetry_metrics import push_instance_metrics
+from bitcafe import egress
 
 
 class Command(BaseCommand):
@@ -33,6 +34,8 @@ class Command(BaseCommand):
         return app_version[1:] if app_version[:1] == "v" and app_version[1:2].isdigit() else app_version
 
     def check_for_latest_version(self, fallback_version):
+        if not egress.allowed("updates"):  # bitcafe seam: off unless PLANE_ALLOW_UPDATES=1
+            return fallback_version
         try:
             response = requests.get(
                 "https://api.github.com/repos/makeplane/plane/releases/latest",
@@ -82,6 +85,7 @@ class Command(BaseCommand):
             instance.save()
 
         # Push instance metrics on registration
-        push_instance_metrics.delay()
+        if egress.allowed("telemetry"):  # bitcafe seam
+            push_instance_metrics.delay()
 
         return
