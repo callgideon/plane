@@ -48,7 +48,7 @@ export const CollapsedSidebarToggle = observer(function CollapsedSidebarToggle()
   const { sidebarCollapsed } = useAppTheme();
   if (!sidebarCollapsed) return null;
   return (
-    <div className="absolute top-1.5 left-1.5 z-20 rounded-md border border-subtle bg-surface-1 shadow-sm">
+    <div className="absolute top-1.5 left-1.5 z-20 rounded-md border border-subtle bg-surface-1 shadow-raised-100">
       <AppSidebarToggleButton />
     </div>
   );

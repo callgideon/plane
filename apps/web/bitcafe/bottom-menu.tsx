@@ -63,7 +63,7 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
         role="menu"
         aria-label="Workspace and account"
         className={cn(
-          "absolute bottom-full left-0 z-30 mb-2 flex w-full min-w-56 flex-col gap-0.5 rounded-lg border border-(--neutral-500) bg-surface-1 p-1.5 shadow-lg",
+          "absolute bottom-full left-0 z-30 mb-2 flex w-full min-w-56 flex-col gap-0.5 rounded-lg border border-(--neutral-500) bg-surface-1 p-1.5 shadow-raised-200",
           { hidden: !open }
         )}
       >
@@ -100,7 +100,7 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
                 type="button"
                 aria-pressed={mode === m}
                 onClick={() => pickMode(m)}
-                className={cn("rounded-sm px-2 py-0.5 text-caption-md-medium capitalize text-secondary", {
+                className={cn("rounded-sm px-2 py-0.5 text-caption-md-medium text-secondary capitalize", {
                   "bg-layer-transparent-selected text-primary": mode === m,
                 })}
               >
