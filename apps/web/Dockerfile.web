@@ -17,6 +17,7 @@ WORKDIR /app
 ARG TURBO_VERSION=2.10.11
 RUN corepack enable pnpm && pnpm add -g turbo@${TURBO_VERSION}
 COPY . .
+RUN node bitcafe/brand/apply.mjs
 
 RUN turbo prune --scope=web --docker
 
@@ -71,6 +72,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV TURBO_TELEMETRY_DISABLED=1
 
 RUN pnpm turbo run build --filter=web
+RUN --mount=from=builder,source=/app/bitcafe/brand,target=/tmp/brand node /tmp/brand/apply.mjs --check apps/web/build/client
 
 # *****************************************************************************
 # STAGE 3: Serve with Caddy

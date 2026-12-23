@@ -58,8 +58,12 @@ jobs:
           node-version: 22
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --filter "web..."
+      - run: node bitcafe/brand/test.mjs
+      - run: node bitcafe/brand/apply.mjs
       - run: pnpm exec turbo run check:types --filter=web
         env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1" }
+      - run: pnpm exec turbo run build --filter=web && node bitcafe/brand/apply.mjs --check apps/web/build/client
+        env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", NODE_OPTIONS: "--max-old-space-size=4096" }
       - run: pnpm exec oxlint bitcafe && pnpm exec oxfmt --check bitcafe
         working-directory: apps/web
 

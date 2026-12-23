@@ -19,6 +19,9 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
 | `apps/web/app/routes/extended.ts`                                 | 12    | the Agent inbox and Channels pages (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`) inside the workspace layout |
 | `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems`: Agent inbox and Channels in the workspace sidebar, for people with a hub2 key          |
+| `apps/web/Dockerfile.web`                                         | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/web/build/client`              |
+| `apps/space/Dockerfile.space`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/space/build`                   |
+| `apps/admin/Dockerfile.admin`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/admin/build/client`            |
 
 ## Copies
 
@@ -73,3 +76,8 @@ Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the pref
 
 `python manage.py bitcafe_admin` (in the api container) makes the one workspace, a project per hub2 space keyed by its team key, and an agent's Plane user (`<login>@agents.bitcafe.invalid`, no password, a member so it can be an assignee).
 `agent ... --token` prints a new API key as the only line on stdout, for piping into the agent's 600 key file; `--rotate` adds a new key beside the old one and `--retire-old` then ends the older keys. A key whose write fails is rolled back. Agent accounts never sign in through the gate. Every subcommand is safe to run again.
+
+## Build-time brand pass
+
+`bitcafe/brand/apply.mjs` (rules in `bitcafe/brand/rules.json`, icons in `bitcafe/brand/assets/`) rewrites upstream Plane branding, logos, titles, favicons, manifests, English/locale UI strings, external `plane.so`/`makeplane` links, and upgrade upsells at build time before `turbo prune`, keeping upstream source files clean in git (`BITCAFE_BRAND=0` skips it for upstream-parity builds).
+`node bitcafe/brand/apply.mjs --check <build-dir>...` scans the built bundles and fails the Docker/CI build if any forbidden upstream branding or external URL leaks into the output.
