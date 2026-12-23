@@ -282,6 +282,7 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
               lang: rel.endsWith(".tsx") ? "tsx" : "ts",
               jsx: { runtime: "automatic" },
               target: "es2022",
+              tsconfigRaw: { compilerOptions: { jsx: "react-jsx" } },
             });
             if (!res.code) throw new Error("Empty transform output for " + rel);
           }
