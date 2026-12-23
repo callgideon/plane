@@ -50,7 +50,13 @@ function Channels({ workspaceSlug, spaces }: { workspaceSlug: string; spaces: st
   const [picked, setPicked] = useState<THubPost>();
   // what this page learnt about posts by writing (a reply thread made, an edit): it outlives the reply panel
   const [patches, setPatches] = useState<Record<number, TPatch>>({});
-  const patch = (id: number, x: TPatch) => setPatches((all) => ({ ...all, [id]: { ...all[id], ...x } }));
+  const patch = (id: number, x: TPatch) =>
+    setPatches((all) => {
+      const was = all[id];
+      // an edit answer that arrives after a newer one keeps the newer text
+      const stale = was?.edited_at && x.edited_at && Date.parse(x.edited_at) < Date.parse(was.edited_at);
+      return { ...all, [id]: stale ? { ...was, reply_thread: was.reply_thread ?? x.reply_thread } : { ...was, ...x } };
+    });
   const list = useHub<{ channels: THubChannel[] }>(workspaceSlug, "channel_list", { space });
   const channels = list.data?.channels ?? [];
   const open = thread ?? channels[0]?.id ?? null;
@@ -341,6 +347,12 @@ function Thread(props: {
 
 type TPatch = { reply_thread?: number; body?: string; edited_at?: string };
 
+/** Of two hub copies of a post, the one with the later edit (the first if neither is newer). */
+function newer(a?: THubPost, b?: THubPost) {
+  if (!a || !b) return a ?? b;
+  return b.edited_at && (!a.edited_at || Date.parse(a.edited_at) < Date.parse(b.edited_at)) ? b : a;
+}
+
 /** A post with what this page wrote to it, unless the hub's copy already has it or is newer. */
 function patched(p: THubPost, x?: TPatch): THubPost {
   if (!x) return p;
@@ -354,8 +366,10 @@ function patched(p: THubPost, x?: TPatch): THubPost {
 
 /**
  * Every post seen while a thread is open, and its edit drafts by post id: refreshes add to it, so no row (or
- * draft) drops away under you. A newest page that jumped past what is held (a hidden tab, a lost link) starts
- * it again and bumps `era`, so an older page asked for before that is dropped instead of leaving a gap.
+ * draft) drops away under you. With `onRestart` (a thread with Older messages), a newest page that jumped past
+ * what is held (a hidden tab, a lost link) starts it again and bumps `era`, so an older page asked for before
+ * that is dropped instead of leaving a gap; drafts stay, and Older messages reaches their posts again. Without
+ * it (the reply panel, which has no paging) nothing held is ever dropped.
  * ponytail: grows for as long as the thread stays open; trim it if a thread is ever left open for days.
  */
 function useHeld(fresh: THubPost[] | undefined, onRestart?: () => void) {
@@ -365,10 +379,10 @@ function useHeld(fresh: THubPost[] | undefined, onRestart?: () => void) {
   useEffect(() => {
     if (!fresh?.length) return;
     const top = posts.at(-1)?.n;
-    if (top !== undefined && fresh[0].n > top + 1 && !posts.some((p) => p.id === fresh[0].id)) {
+    if (onRestart && top !== undefined && fresh[0].n > top + 1 && !posts.some((p) => p.id === fresh[0].id)) {
       era.current += 1;
       setPosts(fresh);
-      onRestart?.();
+      onRestart();
     } else setPosts(merge(posts, fresh));
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [fresh]);
@@ -512,7 +526,10 @@ function Replies(props: {
 }) {
   const { workspaceSlug, space, post } = props;
   const root = useHub<THubPage>(workspaceSlug, "thread_posts", { space, thread: props.thread, limit: 100 }, 0);
-  const base = root.data?.posts.find((p) => p.id === post) ?? props.known;
+  const base = newer(
+    root.data?.posts.find((p) => p.id === post),
+    props.known
+  );
   const parent = base && patched(base, props.patches[post]);
   const replyThread = parent?.reply_thread ?? props.patches[post]?.reply_thread ?? null;
   const replies = useHub<THubPage>(
