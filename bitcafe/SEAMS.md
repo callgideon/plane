@@ -63,4 +63,4 @@ Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the pref
 ## Setup for the runbook
 
 `python manage.py bitcafe_admin` (in the api container) makes the one workspace, a project per hub2 space keyed by its team key, and an agent's Plane user (`<login>@agents.bitcafe.invalid`, no password, a member so it can be an assignee).
-`agent ... --token` prints a new API key as the only line on stdout, for piping into the agent's 600 key file; `--rotate` ends the old one. Every subcommand is safe to run again.
+`agent ... --token` prints a new API key as the only line on stdout, for piping into the agent's 600 key file; `--rotate` adds a new key beside the old one and `--retire-old` then ends the older keys. A key whose write fails is rolled back. Agent accounts never sign in through the gate. Every subcommand is safe to run again.

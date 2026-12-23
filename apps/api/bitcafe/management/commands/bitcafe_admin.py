@@ -8,7 +8,9 @@ agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bi
                                         bot so it can be an assignee) as a member of the workspace and the projects.
                                         With --token, a new API key is the only line on stdout (everything else goes
                                         to stderr): pipe it into the agent's 600 key file, never to a terminal.
-                                        An agent with a key already is refused unless --rotate, which ends it first.
+                                        An agent with a key already is refused unless --rotate, which adds the new
+                                        key beside the old one; once the new key is in place, --retire-old ends
+                                        every older key. A key whose stdout write fails is never committed.
 """
 
 import re
@@ -17,7 +19,7 @@ import uuid
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from bitcafe.sso import person
+from bitcafe.sso import AGENT_DOMAIN, person
 from plane.db.models import (
     Profile,
     Project,
@@ -32,7 +34,6 @@ from plane.db.models.api import APIToken
 from plane.db.models.state import DEFAULT_STATES
 
 ADMIN, MEMBER = 20, 15
-AGENT_DOMAIN = "agents.bitcafe.invalid"
 LOGIN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 KEY = re.compile(r"[A-Z][A-Z0-9]{0,11}")
 TOKEN_LABEL = "bitcafe"
@@ -65,6 +66,7 @@ class Command(BaseCommand):
         a.add_argument("--project", action="append", default=[])
         a.add_argument("--token", action="store_true")
         a.add_argument("--rotate", action="store_true")
+        a.add_argument("--retire-old", action="store_true")
 
     def handle(self, *args, cmd, **o):
         with transaction.atomic():
@@ -73,13 +75,13 @@ class Command(BaseCommand):
     ARGS = {
         "workspace": ("slug", "name", "owner_email"),
         "project": ("slug", "key", "name"),
-        "agent": ("slug", "login", "project", "token", "rotate"),
+        "agent": ("slug", "login", "project", "token", "rotate", "retire_old"),
     }
 
     def workspace(self, slug, name, owner_email):
         owner = person(owner_email.strip().lower())
         if owner is None:
-            raise CommandError(f"{owner_email} may not own a workspace (a bot or deactivated)")
+            raise CommandError(f"{owner_email} may not own a workspace (a bot, an agent or deactivated)")
         ws, _ = Workspace.objects.get_or_create(slug=slug, defaults={"name": name, "owner": owner})
         membership(WorkspaceMember, ADMIN, workspace=ws, member=owner)
         self.stderr.write(f"workspace {ws.slug}: owner {owner.email}")
@@ -107,17 +109,19 @@ class Command(BaseCommand):
         membership(ProjectMember, ADMIN, workspace=ws, project=project, member=ws.owner)
         self.stderr.write(f"project {project.identifier} in {ws.slug}")
 
-    def agent(self, slug, login, project, token, rotate):
+    def agent(self, slug, login, project, token, rotate, retire_old):
         if not LOGIN.fullmatch(login):
             raise CommandError("login is lowercase letters, digits, . _ -")
         ws = self.ws(slug)
         email = f"{login}@{AGENT_DOMAIN}"
-        user = User.objects.filter(email=email).first()
+        user = User.objects.select_for_update().filter(email=email).first()  # one key change at a time per agent
         if user is None:
             user = User(email=email, username=uuid.uuid4().hex, display_name=login, first_name=login)
             user.set_unusable_password()
             user.save()
             Profile.objects.create(user=user, is_onboarded=True, last_workspace_id=ws.id)
+        elif user.has_usable_password() or Workspace.objects.filter(owner=user).exists():
+            raise CommandError(f"{email} has a password or owns a workspace: not an agent account, left alone")
         membership(WorkspaceMember, MEMBER, workspace=ws, member=user)
         for key in project:
             p = Project.objects.filter(workspace=ws, identifier=key.upper()).first()
@@ -125,13 +129,19 @@ class Command(BaseCommand):
                 raise CommandError(f"no project {key.upper()} in {slug}")
             membership(ProjectMember, MEMBER, workspace=ws, project=p, member=user)
         self.stderr.write(f"agent {login}: {email} in {ws.slug} {' '.join(k.upper() for k in project)}".rstrip())
+        tokens = APIToken.objects.filter(user=user, label=TOKEN_LABEL, is_active=True)
         if token:
-            tokens = APIToken.objects.filter(user=user, label=TOKEN_LABEL, is_active=True)
             if tokens.exists() and not rotate:
-                raise CommandError(f"{login} has a key already: pass --rotate to replace it")
-            tokens.update(is_active=False)
+                raise CommandError(f"{login} has a key already: pass --rotate to add a new one")
             key = APIToken.objects.create(user=user, workspace=ws, label=TOKEN_LABEL, user_type=0)
             self.stdout.write(key.token)
+            self.stdout.flush()  # a failed write raises here and the key rolls back with the transaction
+            if rotate:
+                self.stderr.write(f"once the new key is in place: agent {slug} {login} --retire-old")
+        elif retire_old:
+            newest = tokens.order_by("-created_at").first()
+            n = tokens.exclude(pk=newest.pk).update(is_active=False) if newest else 0
+            self.stderr.write(f"agent {login}: {n} older key(s) ended")
 
     def ws(self, slug):
         ws = Workspace.objects.filter(slug=slug).first()

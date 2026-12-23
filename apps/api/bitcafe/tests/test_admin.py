@@ -3,10 +3,12 @@
 """bitcafe_admin: the workspace, a project per hub2 space, and agents with their own API key; each safe to rerun."""
 
 import io
+import threading
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection, transaction
 from rest_framework.test import APIClient
 
 from plane.db.models import Project, ProjectMember, State, User, WorkspaceMember
@@ -41,6 +43,8 @@ def test_setup_is_idempotent_and_the_key_is_the_only_stdout(settings):
     with pytest.raises(CommandError):
         admin("agent", "bitcafe", "wb-bitcafe", "--token")  # one key unless --rotate
     new, _ = admin("agent", "bitcafe", "wb-bitcafe", "--token", "--rotate")
+    assert APIToken.objects.get(token=key).is_active  # the old key works until the new one is in place
+    admin("agent", "bitcafe", "wb-bitcafe", "--retire-old")
     assert not APIToken.objects.get(token=key).is_active and APIToken.objects.get(token=new.strip()).is_active
 
     client = APIClient()
@@ -48,6 +52,65 @@ def test_setup_is_idempotent_and_the_key_is_the_only_stdout(settings):
     assert client.get(f"/api/v1/workspaces/bitcafe/projects/{project.id}/pages/").status_code == 200
     client.credentials(HTTP_X_API_KEY=key)
     assert client.get(f"/api/v1/workspaces/bitcafe/projects/{project.id}/pages/").status_code in (401, 403)
+
+
+class Broken(io.StringIO):
+    def flush(self):
+        raise OSError("no space left on device")
+
+
+@pytest.mark.django_db
+def test_a_key_that_cannot_be_written_is_not_kept():
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    with pytest.raises(OSError):
+        call_command("bitcafe_admin", "agent", "bitcafe", "a", "--token", stdout=Broken(), stderr=io.StringIO())
+    assert not APIToken.objects.exists() and not User.objects.filter(email="a@agents.bitcafe.invalid").exists()
+
+
+@pytest.mark.django_db
+def test_agents_never_sign_in_through_the_gate_and_people_are_never_made_agents(settings, monkeypatch):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    settings.WEB_URL = "https://plane.bitcafe.example"
+    monkeypatch.setenv("BITCAFE_GATE_SECRET", "s" * 32)
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    admin("agent", "bitcafe", "a")
+    gate = {"HTTP_X_BITCAFE_GATE": "s" * 32, "HTTP_REMOTE_EMAIL": "a@agents.bitcafe.invalid"}
+    assert APIClient().get("/api/users/me/", **gate).status_code == 403
+    with pytest.raises(CommandError):
+        admin("workspace", "other", "Other", "b@agents.bitcafe.invalid")
+    # an account with a password (a person, or one the gate made) is never turned into an agent
+    person = User.objects.create(email="p@agents.bitcafe.invalid", username="p")
+    person.set_password("x" * 20)
+    person.save()
+    with pytest.raises(CommandError):
+        admin("agent", "bitcafe", "p", "--token")
+    assert not APIToken.objects.filter(user=person).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_key_requests_for_one_agent_never_both_succeed():
+    admin("workspace", "bitcafe", "Bitcafe", "owner@bitcafe.example")
+    admin("agent", "bitcafe", "a")
+    agent = User.objects.get(email="a@agents.bitcafe.invalid")
+    result = []
+
+    def second():
+        try:
+            admin("agent", "bitcafe", "a", "--token")
+            result.append("issued")
+        except CommandError:
+            result.append("refused")
+        finally:
+            connection.close()
+
+    with transaction.atomic():  # the first request holds the agent's row while the second one starts
+        admin("agent", "bitcafe", "a", "--token")
+        t = threading.Thread(target=second)
+        t.start()
+        t.join(1)
+        assert t.is_alive()  # waiting on the lock, not racing past the key check
+    t.join(10)
+    assert result == ["refused"] and APIToken.objects.filter(user=agent, is_active=True).count() == 1
 
 
 @pytest.mark.django_db
