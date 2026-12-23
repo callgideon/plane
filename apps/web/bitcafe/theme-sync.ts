@@ -53,6 +53,28 @@ export function isAgentsPath(pathname: string, slug: string): boolean {
   return !!slug && (pathname === `/${slug}/agents` || pathname.startsWith(`/${slug}/agents/`));
 }
 
+export type AppHeaderMode = "none" | "hidden" | "actions" | "full";
+
+/**
+ * Plane's per-page AppHeader is redundant on workspace sections because the left sidebar already highlights them.
+ * - "none": Settings has its own sidebar, so neither header nor projects-sidebar toggle renders.
+ * - "hidden": workspace sections (Home, Your work, Analytics, Views, Drafts, etc.) drop the top bar and keep
+ *   only the collapsed-sidebar tab.
+ * - "actions": project routes (/projects, /projects/...) keep only the compact action toolbar (Filters, Display,
+ *   layout switcher, + Add) and hide the redundant left breadcrumb via CSS.
+ * - "full": work-item detail (/browse/...) and non-workspace routes keep the full compact header.
+ */
+export function appHeaderMode(pathname: string, slug: string): AppHeaderMode {
+  if (!slug) return "full";
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const base = `/${slug}`;
+  if (clean !== base && !clean.startsWith(`${base}/`)) return "full";
+  if (clean === `${base}/settings` || clean.startsWith(`${base}/settings/`)) return "none";
+  if (clean === `${base}/projects` || clean.startsWith(`${base}/projects/`)) return "actions";
+  if (clean === `${base}/browse` || clean.startsWith(`${base}/browse/`)) return "full";
+  return "hidden";
+}
+
 /** Light or dark for a Plane theme name (contrast variants count as their base; anything else is dark). */
 type TSidebar = { sidebarCollapsed: boolean | undefined; toggleSidebar: (collapsed?: boolean) => void };
 const ASIDE = "bitcafe:sidebar-aside";
