@@ -81,3 +81,10 @@ Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the pref
 
 `bitcafe/brand/apply.mjs` (rules in `bitcafe/brand/rules.json`, icons in `bitcafe/brand/assets/`) rewrites upstream Plane branding, logos, titles, favicons, manifests, English/locale UI strings, external `plane.so`/`makeplane` links, and upgrade upsells at build time before `turbo prune`, keeping upstream source files clean in git (`BITCAFE_BRAND=0` skips it for upstream-parity builds).
 `node bitcafe/brand/apply.mjs --check <build-dir>...` scans the built bundles and fails the Docker/CI build if any forbidden upstream branding or external URL leaks into the output.
+
+## Obsidian theme and the shell's light/dark
+
+`apps/web/bitcafe/theme.css` sets Propel's base ramps (`--neutral-*`, `--brand-*`) and fonts to Bitcafe Neutral Obsidian, the palette of the `/app` shell and T3's bitcafe theme; every semantic token follows from them.
+It is unlayered, so it beats Propel's `@layer` tokens without `!important`; a custom theme (inline on `<html>`) still wins.
+The brand pass imports it into `apps/web/styles/globals.css` and copies it into space and admin, mounts `apps/web/bitcafe/theme-sync.ts` from `app/entry.client.tsx`, and makes dark the default theme: no seam lines.
+Framed by the shell, `theme-sync` takes `{ type: "bitcafe:theme", mode }` only from its parent window at `https://app.<host minus its first label>` (plane.bitcafe.si takes app.bitcafe.si) and sets next-themes' theme; the shell's mode then also wins over the profile theme loaded on start.
