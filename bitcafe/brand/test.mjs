@@ -278,11 +278,10 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
           for (const rel of files) {
             const abs = path.join(root, rel);
             const code = fs.readFileSync(abs, "utf8");
-            const res = await transformWithOxc(code, abs, {
+            const res = await transformWithOxc(code, path.join(root, "__check__", path.basename(rel)), {
               lang: rel.endsWith(".tsx") ? "tsx" : "ts",
               jsx: { runtime: "automatic" },
               target: "es2022",
-              tsconfigRaw: { compilerOptions: { jsx: "react-jsx" } },
             });
             if (!res.code) throw new Error("Empty transform output for " + rel);
           }
