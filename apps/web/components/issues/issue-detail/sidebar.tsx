@@ -5,6 +5,7 @@
  */
 
 import { observer } from "mobx-react";
+import { HubLinks } from "@/bitcafe/hub-links"; // bitcafe seam
 // local imports
 import type { TIssueOperations } from "./root";
 import { IssueDetailSidebarSections } from "./sidebar-sections";
@@ -30,6 +31,7 @@ export const IssueDetailsSidebar = observer(function IssueDetailsSidebar(props: 
         disabled={!isEditable}
         showUpdatedMeta
       />
+      <HubLinks workspaceSlug={workspaceSlug} projectId={projectId} issueId={issueId} />
     </div>
   );
 });

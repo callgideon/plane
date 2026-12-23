@@ -5,22 +5,26 @@ Our code lives in folders named `bitcafe` (`bitcafe/`, `apps/api/bitcafe/`, `app
 An upstream file changes only at a seam listed below, by at most its budget of lines (added + removed).
 `python3 bitcafe/drift_check.py` enforces this in CI. To take a new upstream release, merge its tag, move `BASE`, and re-apply any seam that conflicts.
 
-| File | Lines | Why |
-|---|---|---|
-| `apps/api/Dockerfile.api` | 1 | copy `apps/api/bitcafe` into the backend image |
-| `apps/api/bin/docker-entrypoint-worker.sh` | 2 | celery `--concurrency` from `CELERY_CONCURRENCY` (default 2; upstream starts one process per core) |
-| `apps/api/plane/bgtasks/work_item_link_task.py` | 3 | link previews fetch outside URLs only if `PLANE_ALLOW_LINK_PREVIEW=1` |
-| `apps/api/plane/license/bgtasks/telemetry_metrics.py` | 4 | OTLP telemetry to telemetry.plane.so only if `PLANE_ALLOW_TELEMETRY=1` |
-| `apps/api/plane/license/management/commands/register_instance.py` | 6 | no GitHub release check unless `PLANE_ALLOW_UPDATES=1`; no telemetry queued on start unless allowed |
-| `apps/api/plane/settings/common.py` | 1 | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication |
+| File                                                              | Lines | Why                                                                                                           |
+| ----------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------- |
+| `apps/api/Dockerfile.api`                                         | 1     | copy `apps/api/bitcafe` into the backend image                                                                |
+| `apps/api/bin/docker-entrypoint-worker.sh`                        | 2     | celery `--concurrency` from `CELERY_CONCURRENCY` (default 2; upstream starts one process per core)            |
+| `apps/api/plane/bgtasks/work_item_link_task.py`                   | 3     | link previews fetch outside URLs only if `PLANE_ALLOW_LINK_PREVIEW=1`                                         |
+| `apps/api/plane/license/bgtasks/telemetry_metrics.py`             | 4     | OTLP telemetry to telemetry.plane.so only if `PLANE_ALLOW_TELEMETRY=1`                                        |
+| `apps/api/plane/license/management/commands/register_instance.py` | 6     | no GitHub release check unless `PLANE_ALLOW_UPDATES=1`; no telemetry queued on start unless allowed           |
+| `apps/api/plane/bgtasks/export_task.py`                           | 2     | an export's key under `PLANE_S3_PREFIX`                                                                       |
+| `apps/api/plane/settings/storage.py`                              | 4     | `S3Storage` rebound to `bitcafe.storage.prefixed(S3Storage)`                                                  |
+| `apps/api/plane/settings/common.py`                               | 2     | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication; `bitcafe` in `INSTALLED_APPS` |
+| `apps/api/plane/urls.py`                                          | 1     | `bitcafe.urls` under `/api/v1/`                                                                               |
+| `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
 
 ## Copies
 
 Some of our files start as a copy of an upstream file instead of changing it.
 Each row pins the upstream file's git blob id; when an upstream release changes that file, the drift check fails until our copy is brought up to date and the id moved.
 
-| Copy | Upstream | Blob |
-|---|---|---|
+| Copy                      | Upstream                  | Blob                                     |
+| ------------------------- | ------------------------- | ---------------------------------------- |
 | `bitcafe/proxy/Caddyfile` | `apps/proxy/Caddyfile.ce` | 14559f27219a1ddf6e7c2d4567e7b7bf4a548431 |
 
 ## Single sign-in
@@ -37,3 +41,21 @@ The gate also closes god-mode and lets only `BITCAFE_FRAME_ANCESTORS` (bitcafe) 
 `bitcafe/egress-test/run.sh` proves it: the backend built from this tree, behind a DNS sink with forwarding dropped and captured, must make no outside call while a positive control is seen.
 Measured in Plane v1.5.3 Community Edition: no PostHog, no remote instance registration, no outside requests from the web app; telemetry and the GitHub check were the only calls.
 User-configured integrations (OAuth providers, SMTP, Unsplash, LLM keys, webhooks) call out only when an admin sets them up; the deploy leaves them unset.
+
+## Links to hub2, and Pages for agents
+
+`apps/api/bitcafe` is a Django app with one table, `bitcafe_issue_hub_link` (work item, `task` or `agent`, hub2 ref), and v1 endpoints that take an agent's `X-Api-Key` or a session:
+
+- `GET|POST /api/v1/workspaces/<slug>/projects/<project>/work-items/<id>/hub-links/` and `DELETE .../hub-links/<link>/`: a POST of the same link again answers 200, not a second row.
+- `GET /api/v1/workspaces/<slug>/hub-links/?kind=task&ref=<key>`: the work items linked to one hub2 task or agent.
+- `GET|POST /api/v1/workspaces/<slug>/projects/<project>/pages/` and `GET .../pages/<page>/`: Plane CE has no Pages API. A page made here holds sanitised HTML; Plane's live server builds the document from it on first open. Edits stay in the editor, since a write under an open editor would be overwritten.
+
+Only active project admins and members reach them; guests do not.
+`apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
+
+## Uploads under a prefix
+
+Plane writes keys at the bucket's root; bitcafe keeps them under `PLANE_S3_PREFIX` (`plane/`) in the artifact store's bucket.
+`apps/api/bitcafe/storage.py` subclasses `S3Storage` to add the prefix on every call to S3 and as django-storages' `location`, and the export task adds it to its key.
+Names in Plane's database stay unprefixed. Without `PLANE_S3_PREFIX`, `S3Storage` is Plane's own class.
+Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the prefix fails rather than writing outside it.

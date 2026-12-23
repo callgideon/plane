@@ -38,11 +38,30 @@ jobs:
           version: "0.12.21"
       - run: uv sync --frozen
       - run: uv run --frozen ruff check bitcafe && uv run --frozen ruff format --check bitcafe
+      - run: uv run --frozen python manage.py makemigrations --check --dry-run
+        env:
+          SECRET_KEY: ci-only
+          DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/postgres
+          REDIS_URL: redis://127.0.0.1:1/
       - run: uv run --frozen pytest bitcafe/tests -p no:cacheprovider
         env:
           SECRET_KEY: ci-only
           DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/plane
           REDIS_URL: redis://127.0.0.1:1/
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --filter "web..."
+      - run: pnpm exec turbo run check:types --filter=web
+        env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1" }
+      - run: pnpm exec oxlint bitcafe && pnpm exec oxfmt --check bitcafe
+        working-directory: apps/web
 
   proxy:
     runs-on: ubuntu-latest
