@@ -17,6 +17,8 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/api/plane/settings/common.py`                               | 2     | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication; `bitcafe` in `INSTALLED_APPS` |
 | `apps/api/plane/urls.py`                                          | 1     | `bitcafe.urls` under `/api/v1/`                                                                               |
 | `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
+| `apps/web/app/routes/extended.ts`                                 | 12    | the Agent inbox and Channels pages (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`) inside the workspace layout |
+| `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems`: Agent inbox and Channels in the workspace sidebar, for people with a hub2 key          |
 
 ## Copies
 
@@ -52,6 +54,13 @@ User-configured integrations (OAuth providers, SMTP, Unsplash, LLM keys, webhook
 
 Only active project admins and members reach them; guests do not.
 `apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
+
+## Agent inbox and Channels
+
+Two workspace pages talk to hub2 as the signed-in person: Agent inbox (`/<slug>/agent-inbox`: asks to you, answered in place, and what each agent waits on) and Channels (`/<slug>/channels`: channels, threads, replies, mentions, search).
+The browser never holds a hub2 key. It calls `POST /api/v1/workspaces/<slug>/bitcafe-hub/<op>/` (session only, Origin-checked, workspace members and up), and `apps/api/bitcafe/hub.py` forwards an allowed op with that person's own key.
+`BITCAFE_HUB_PEOPLE` names a JSON file: `{"<email>": {"keyFile": "/path/0600", "spaces": ["..."]}}`. `BITCAFE_HUB_URL` is hub2's base URL; `BITCAFE_HUB_PROXY` (`host:port`) sends it through a CONNECT proxy such as the egress proxy.
+A person without an entry sees neither page in the sidebar; a space not in their list, or a row from another space, answers 404.
 
 ## Uploads under a prefix
 

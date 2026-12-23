@@ -13,4 +13,6 @@ urlpatterns = [
     path("workspaces/<str:slug>/hub-links/", views.HubLinkLookup.as_view()),
     path(f"{P}/pages/", views.Pages.as_view()),
     path(f"{P}/pages/<uuid:page_id>/", views.PageDetail.as_view()),
+    path("workspaces/<str:slug>/bitcafe-hub/", views.HubSpaces.as_view()),
+    path("workspaces/<str:slug>/bitcafe-hub/<str:op>/", views.HubOp.as_view()),
 ]

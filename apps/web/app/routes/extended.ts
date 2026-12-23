@@ -4,6 +4,16 @@
  * See the LICENSE file for details.
  */
 
+import { layout, route } from "@react-router/dev/routes";
 import type { RouteConfigEntry } from "@react-router/dev/routes";
 
-export const extendedRoutes: RouteConfigEntry[] = [];
+export const extendedRoutes: RouteConfigEntry[] = [
+  layout("./(all)/layout.tsx", [
+    layout("./(all)/[workspaceSlug]/layout.tsx", [
+      layout("./(all)/[workspaceSlug]/(projects)/layout.tsx", [
+        route(":workspaceSlug/agent-inbox", "../bitcafe/inbox.tsx"), // bitcafe seam: hub2 inbox and channels
+        route(":workspaceSlug/channels", "../bitcafe/channels.tsx"),
+      ]),
+    ]),
+  ]),
+];

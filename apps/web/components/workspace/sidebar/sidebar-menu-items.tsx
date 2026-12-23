@@ -27,6 +27,7 @@ import {
   useWorkspaceNavigationPreferences,
 } from "@/hooks/use-navigation-preferences";
 import { SidebarItemBase } from "./sidebar-item";
+import { BitcafeSidebarItems } from "@/bitcafe/sidebar"; // bitcafe seam
 
 export const SidebarMenuItems = observer(function SidebarMenuItems() {
   // routers
@@ -100,6 +101,7 @@ export const SidebarMenuItems = observer(function SidebarMenuItems() {
           // oxlint-disable-next-line react/no-array-index-key
           <SidebarItemBase key={`static_${_index}`} item={item} />
         ))}
+        <BitcafeSidebarItems />
       </div>
       <Collapsible
         placement="sidebar"
