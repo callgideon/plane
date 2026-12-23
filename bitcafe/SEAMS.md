@@ -12,6 +12,8 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/api/plane/bgtasks/work_item_link_task.py`                   | 3     | link previews fetch outside URLs only if `PLANE_ALLOW_LINK_PREVIEW=1`                                         |
 | `apps/api/plane/license/bgtasks/telemetry_metrics.py`             | 4     | OTLP telemetry to telemetry.plane.so only if `PLANE_ALLOW_TELEMETRY=1`                                        |
 | `apps/api/plane/license/management/commands/register_instance.py` | 6     | no GitHub release check unless `PLANE_ALLOW_UPDATES=1`; no telemetry queued on start unless allowed           |
+| `apps/api/plane/bgtasks/export_task.py`                           | 2     | an export's key under `PLANE_S3_PREFIX`                                                                       |
+| `apps/api/plane/settings/storage.py`                              | 4     | `S3Storage` rebound to `bitcafe.storage.prefixed(S3Storage)`                                                  |
 | `apps/api/plane/settings/common.py`                               | 2     | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication; `bitcafe` in `INSTALLED_APPS` |
 | `apps/api/plane/urls.py`                                          | 1     | `bitcafe.urls` under `/api/v1/`                                                                               |
 | `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
@@ -50,3 +52,10 @@ User-configured integrations (OAuth providers, SMTP, Unsplash, LLM keys, webhook
 
 Only active project admins and members reach them; guests do not.
 `apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
+
+## Uploads under a prefix
+
+Plane writes keys at the bucket's root; bitcafe keeps them under `PLANE_S3_PREFIX` (`plane/`) in the artifact store's bucket.
+`apps/api/bitcafe/storage.py` subclasses `S3Storage` to add the prefix on every call to S3 and as django-storages' `location`, and the export task adds it to its key.
+Names in Plane's database stay unprefixed. Without `PLANE_S3_PREFIX`, `S3Storage` is Plane's own class.
+Plane's IAM key allows only `<bucket>/plane/*`, so any path that missed the prefix fails rather than writing outside it.

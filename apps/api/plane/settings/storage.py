@@ -219,3 +219,7 @@ class S3Storage(S3Boto3Storage):
         except ClientError as e:
             log_exception(e)
             return False
+
+
+from bitcafe.storage import prefixed  # noqa: E402  bitcafe seam: keys under PLANE_S3_PREFIX
+S3Storage = prefixed(S3Storage)  # noqa: E305
