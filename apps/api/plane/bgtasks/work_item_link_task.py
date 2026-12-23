@@ -19,6 +19,7 @@ from plane.db.models import IssueLink
 from plane.utils.exception_logger import log_exception
 from plane.utils.ip_address import is_blocked_ip
 from plane.utils.url_security import pinned_fetch, pinned_fetch_following_redirects, read_capped_body
+from bitcafe import egress
 
 logger = logging.getLogger("plane.worker")
 
@@ -266,6 +267,8 @@ CRAWL_TIME_LIMIT_SECONDS = 30
 
 @shared_task(time_limit=CRAWL_TIME_LIMIT_SECONDS)
 def crawl_work_item_link_title(id: str, url: str) -> None:
+    if not egress.allowed("link_preview"):  # bitcafe seam: off unless PLANE_ALLOW_LINK_PREVIEW=1
+        return
     meta_data = crawl_work_item_link_title_and_favicon(url)
 
     try:

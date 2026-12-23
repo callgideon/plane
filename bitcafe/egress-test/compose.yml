@@ -1,0 +1,77 @@
+# The no-phone-home test (bitcafe/egress-test/run.sh): Plane's backend built from this tree, on one private
+# network whose only DNS is the logging sink. run.sh names the bridge per run, drops forwarding out of it and captures it.
+x-net: &net
+  networks: [egress]
+  dns: [10.99.77.53]
+
+x-app: &app
+  <<: *net
+  image: bitcafe-plane-backend:egress-test
+  pull_policy: never  # built once, by the migrator service below
+  environment:
+    SECRET_KEY: egress-test-secret-key-not-used-anywhere-else
+    DATABASE_URL: postgresql://plane:plane@plane-db:5432/plane
+    REDIS_URL: redis://plane-redis:6379/
+    AMQP_URL: amqp://plane:plane@plane-mq:5672/plane
+    USE_MINIO: "1"
+    AWS_ACCESS_KEY_ID: egresstest
+    AWS_SECRET_ACCESS_KEY: egresstest-secret
+    AWS_S3_ENDPOINT_URL: http://plane-minio:9000
+    AWS_S3_BUCKET_NAME: uploads
+    APP_VERSION: v1.5.3
+    WEB_URL: http://127.0.0.1:18000
+    CELERY_CONCURRENCY: "1"
+    GUNICORN_WORKERS: "1"
+    # PLANE_ALLOW_* unset: every egress seam is off
+
+networks:
+  egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: ${EGRESS_BRIDGE:?run.sh sets it}
+    ipam:
+      config:
+        - subnet: 10.99.77.0/24
+
+services:
+  sink:
+    image: python:3.12-alpine
+    command: python -u /sink.py 10.99.77.53
+    volumes: ["./sink.py:/sink.py:ro", "./log:/log"]
+    networks:
+      egress:
+        ipv4_address: 10.99.77.53
+  plane-db:
+    <<: *net
+    image: postgres:17.12-bookworm
+    environment: { POSTGRES_USER: plane, POSTGRES_PASSWORD: plane, POSTGRES_DB: plane }
+  plane-redis:
+    <<: *net
+    image: valkey/valkey:7.2.11-alpine
+  plane-mq:
+    <<: *net
+    image: rabbitmq:3.13.6-management-alpine
+    environment: { RABBITMQ_DEFAULT_USER: plane, RABBITMQ_DEFAULT_PASS: plane, RABBITMQ_DEFAULT_VHOST: plane }
+  plane-minio:
+    <<: *net
+    image: docker.io/pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+    command: server /export
+    environment: { MINIO_ROOT_USER: egresstest, MINIO_ROOT_PASSWORD: egresstest-secret }
+  migrator:
+    <<: *app
+    build: { context: ../../apps/api, dockerfile: Dockerfile.api }
+    command: ./bin/docker-entrypoint-migrator.sh
+    depends_on: [plane-db, plane-redis]
+  api:
+    <<: *app
+    command: ./bin/docker-entrypoint-api.sh
+    ports: ["127.0.0.1:18000:8000"]
+    depends_on: [plane-db, plane-redis, plane-mq, plane-minio, migrator]
+  worker:
+    <<: *app
+    command: ./bin/docker-entrypoint-worker.sh
+    depends_on: [api]
+  beat-worker:
+    <<: *app
+    command: ./bin/docker-entrypoint-beat.sh
+    depends_on: [api]

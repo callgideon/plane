@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 from celery import shared_task
 from django.db.models import Count
 from opentelemetry import metrics
+
+from bitcafe import egress
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -70,6 +72,8 @@ def _collect_and_push_metrics() -> None:
     Uses OTEL metrics SDK to push gauge metrics directly to the collector,
     replacing the previous span-based tracing approach.
     """
+    if not egress.allowed("telemetry"):  # bitcafe seam: off unless PLANE_ALLOW_TELEMETRY=1
+        return
     # Check if the instance is registered
     instance = Instance.objects.first()
 
