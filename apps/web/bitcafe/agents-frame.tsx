@@ -8,13 +8,15 @@
 // every other page, so coming back is instant and T3's socket never reconnects. The same origin is the only one we
 // post theme messages to and take search messages from.
 import { useEffect, useState } from "react";
+import { reaction } from "mobx";
 import { observer } from "mobx-react";
 import { useParams, usePathname } from "next/navigation";
+import { PageHead } from "@/components/core/page-title";
 import { AppSidebarToggleButton } from "@/components/sidebar/sidebar-toggle-button";
 import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { usePowerK } from "@/hooks/store/use-power-k";
 import { Problem } from "./common";
-import { isAgentsPath, isSearchMessage, modeOf, postTheme, shellOrigin } from "./theme-sync";
+import { asideSidebar, isAgentsPath, isSearchMessage, modeOf, postTheme, shellOrigin } from "./theme-sync";
 import type { Mode } from "./theme-sync";
 
 /** The Bitcafe app origin for this page, or null when Plane is not served at <label>.<parent domain>. */
@@ -43,16 +45,54 @@ export function BitcafeFrame(props: { src: string; title: string; className?: st
   );
 }
 
-/** Agents and Accounts have no page header, so with the sidebar collapsed (and always below 768px) this is the way back. */
+/**
+ * The pages with no header (Agents, Accounts, Alerts, Agent inbox, Channels) bring a collapsed sidebar back with
+ * this tab on the left edge, centred: clear of a framed page's own top-left and bottom-left controls.
+ */
 export const CollapsedSidebarToggle = observer(function CollapsedSidebarToggle() {
   const { sidebarCollapsed } = useAppTheme();
   if (!sidebarCollapsed) return null;
   return (
-    <div className="absolute top-1.5 left-1.5 z-20 rounded-md border border-subtle bg-surface-1 shadow-raised-100">
+    <div className="absolute top-1/2 left-0 z-20 -translate-y-1/2 rounded-r-md border border-l-0 border-subtle bg-surface-1 opacity-70 shadow-raised-100 transition-opacity hover:opacity-100">
       <AppSidebarToggleButton />
     </div>
   );
 });
+
+/** On Agents, Plane's sidebar steps aside for T3's own thread list (asideSidebar has the rules). */
+export function useSidebarAsideOnAgents() {
+  const theme = useAppTheme();
+  useEffect(
+    () =>
+      asideSidebar(
+        theme,
+        localStorage.getItem("app_sidebar_collapsed") === "true",
+        sessionStorage,
+        () => window.innerWidth >= 768,
+        (onChange) => reaction(() => theme.sidebarCollapsed, onChange)
+      ),
+    [theme]
+  );
+}
+
+/** A page that is one framed Bitcafe app path (Accounts, Alerts), full-bleed. */
+export function FramedAppPage(props: { title: string; path: string }) {
+  const origin = appOrigin();
+  return (
+    <>
+      <PageHead title={props.title} />
+      <CollapsedSidebarToggle />
+      {origin ? (
+        <BitcafeFrame src={`${origin}${props.path}`} title={props.title} />
+      ) : (
+        <Problem
+          title={`${props.title} is not available here`}
+          description="This page must be served at plane.<your domain>."
+        />
+      )}
+    </>
+  );
+}
 
 export const BitcafeAgentsFrame = observer(function BitcafeAgentsFrame() {
   const { workspaceSlug } = useParams();

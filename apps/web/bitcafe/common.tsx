@@ -7,33 +7,22 @@
 import type { ReactNode } from "react";
 import { Avatar } from "@makeplane/propel/components/avatar";
 import { EmptyStateCompact } from "@plane/blocks/empty-state";
-import { Breadcrumbs } from "@plane/blocks/breadcrumb";
-import { Header } from "@plane/blocks/layout";
-import { BreadcrumbLink } from "@/components/common/breadcrumb-link";
-import { AppHeader } from "@/components/core/app-header";
 import { ContentWrapper } from "@/components/core/content-wrapper";
 import { PageHead } from "@/components/core/page-title";
+import { CollapsedSidebarToggle } from "./agents-frame";
 import type { HubError } from "./hub";
 import { useHubSpaces } from "./hub";
 
-export function HubPage(props: { title: string; icon: ReactNode; right?: ReactNode; children: ReactNode }) {
+/** A hub page with no header bar: the highlighted sidebar item already names it. */
+export function HubPage(props: { title: string; children: ReactNode }) {
   return (
     <>
       <PageHead title={props.title} />
-      <AppHeader
-        header={
-          <Header>
-            <Header.LeftItem>
-              <Breadcrumbs>
-                <Breadcrumbs.Item component={<BreadcrumbLink label={props.title} icon={props.icon} />} />
-              </Breadcrumbs>
-            </Header.LeftItem>
-            {props.right ? <Header.RightItem>{props.right}</Header.RightItem> : null}
-          </Header>
-        }
-      />
       <ContentWrapper>
-        <div className="relative flex h-full w-full overflow-hidden">{props.children}</div>
+        <div className="relative flex h-full w-full overflow-hidden">
+          <CollapsedSidebarToggle />
+          {props.children}
+        </div>
       </ContentWrapper>
     </>
   );
@@ -72,16 +61,18 @@ export const errorText = (e: HubError | undefined) => (e ? `${e.message || e.cod
 export function SpaceTabs(props: { spaces: string[]; value: string; onChange: (space: string) => void }) {
   if (props.spaces.length < 2) return null;
   return (
-    <div className="flex flex-wrap gap-1 px-3 pt-3">
+    <div role="tablist" aria-label="Spaces" className="flex gap-1 overflow-x-auto border-b border-subtle px-3 py-2">
       {props.spaces.map((s) => (
         <button
           key={s}
           type="button"
+          role="tab"
+          aria-selected={s === props.value}
           onClick={() => props.onChange(s)}
-          className={`rounded-md px-2 py-1 text-body-xs-medium ${
+          className={`flex-shrink-0 rounded-full px-2.5 py-0.5 text-caption-md-medium transition-colors ${
             s === props.value
               ? "bg-layer-transparent-selected text-primary"
-              : "text-secondary hover:bg-layer-transparent-hover"
+              : "text-tertiary hover:bg-layer-transparent-hover hover:text-secondary"
           }`}
         >
           {s}

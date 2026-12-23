@@ -249,6 +249,17 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
       /border-t border-subtle bg-surface-1 p-2">\n *<BitcafeBottomMenu \/>\n *<\/div>\n *<\/div>/
     );
     assert.doesNotMatch(sidebarWrapper, /WorkspaceEditionBadge|edition-badge/);
+    // the sidebar title is the Bitcafe mark, not "Projects"; Stickies, Drafts and the Workspace group are gone
+    assert.match(sidebarWrapper, /^import \{ BitcafeSidebarBrand \} from "@\/bitcafe\/sidebar";$/m);
+    assert.match(sidebarWrapper, /\{title === "Projects" \? <BitcafeSidebarBrand \/> : <span [^>]*>\{title\}<\/span>\}/);
+    assert.equal(sidebarWrapper.match(/<BitcafeSidebarBrand \/>/g).length, 1, "swapped once");
+    const menuItems = fs.readFileSync(
+      path.join(tmpDir, "apps/web/components/workspace/sidebar/sidebar-menu-items.tsx"),
+      "utf8"
+    );
+    assert.match(menuItems, /personalItems\.filter\(\(i\) => i\.key !== "stickies" && i\.key !== "drafts"\)/);
+    assert.doesNotMatch(menuItems, /<Collapsible|extended-sidebar-toggle|STATIC_PINNED_NAVIGATION_ITEMS_LINKS\.map/);
+    assert.match(menuItems, /<BitcafeSidebarItems \/>[\s\S]*filteredStaticNavigationItems\.map/);
     // the app rail stays off: its provider is mounted without isEnabled, which defaults to false
     assert.match(
       fs.readFileSync(path.join(tmpDir, "apps/web/app/(all)/[workspaceSlug]/layout.tsx"), "utf8"),
@@ -708,11 +719,88 @@ test("single shell helpers: Agents path, theme mode, theme posts pinned to the a
   assert.equal(isSearchMessage({ ...ok, data: "bitcafe:search" }, origin, [t3]), false);
 });
 
+test("asideSidebar: Agents moves Plane's sidebar aside once, and gives it back unless the person took it", async () => {
+  const { asideSidebar } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  const make = (collapsed) => {
+    const listeners = new Set();
+    const theme = {
+      sidebarCollapsed: collapsed,
+      toggleSidebar(c) {
+        this.sidebarCollapsed = c === undefined ? !this.sidebarCollapsed : c;
+        for (const fn of listeners) fn(this.sidebarCollapsed);
+      },
+    };
+    const store = new Map();
+    const session = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    };
+    // the listener is subscribed after asideSidebar's own collapse, as mobx's reaction only sees later changes
+    const watch = (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    };
+    return { theme, session, watch, listeners };
+  };
+  const wide = () => true;
+
+  // open sidebar: collapsed on the way in, reopened on the way out
+  let t = make(false);
+  let leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  assert.equal(t.theme.sidebarCollapsed, true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+  assert.equal(t.listeners.size, 0, "unsubscribed");
+
+  // already collapsed by the person: left alone both ways
+  t = make(true);
+  asideSidebar(t.theme, true, t.session, wide, t.watch)();
+  assert.equal(t.theme.sidebarCollapsed, true);
+
+  // the person reopens it on Agents, then collapses it again: leaving keeps their choice
+  t = make(false);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  t.theme.toggleSidebar(false);
+  t.theme.toggleSidebar(true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, true);
+
+  // reopened on Agents and left open: stays open
+  t = make(false);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  t.theme.toggleSidebar(false);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+
+  // a reload on Agents: the store starts collapsed from localStorage, the session flag still brings it back
+  t = make(false);
+  asideSidebar(t.theme, false, t.session, wide, t.watch); // first load, page unloaded without cleanup
+  const reloaded = { ...make(undefined), session: t.session };
+  leave = asideSidebar(reloaded.theme, true, reloaded.session, wide, reloaded.watch);
+  reloaded.theme.sidebarCollapsed = true; // the store wrapper's localStorage read
+  leave();
+  assert.equal(reloaded.theme.sidebarCollapsed, false);
+
+  // first load straight into Agents, store not hydrated yet, nothing stored: collapsed, then given back
+  t = make(undefined);
+  leave = asideSidebar(t.theme, false, t.session, wide, t.watch);
+  assert.equal(t.theme.sidebarCollapsed, true);
+  leave();
+  assert.equal(t.theme.sidebarCollapsed, false);
+
+  // below 768px nothing reopens it
+  t = make(false);
+  asideSidebar(t.theme, false, t.session, () => false, t.watch)();
+  assert.equal(t.theme.sidebarCollapsed, true);
+});
+
 test("single shell wiring: routes, Agents first in the sidebar, kept-mounted frame, bottom menu", () => {
   const read = (rel) => fs.readFileSync(path.join(DEFAULT_REPO_ROOT, rel), "utf8");
   const routes = read("apps/web/app/routes/extended.ts");
   assert.match(routes, /route\(":workspaceSlug\/agents", "\.\.\/bitcafe\/agents\.tsx"\)/);
   assert.match(routes, /route\(":workspaceSlug\/accounts", "\.\.\/bitcafe\/accounts\.tsx"\)/);
+  assert.match(routes, /route\(":workspaceSlug\/alerts", "\.\.\/bitcafe\/alerts\.tsx"\)/);
 
   // Agents above Home: the bitcafe items render before Plane's static items; Agents first and not hub-gated
   const menuItems = read("apps/web/components/workspace/sidebar/sidebar-menu-items.tsx");
@@ -732,15 +820,30 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
   assert.match(frame, /className=\{active \? "[^"]*flex-1[^"]*" : "hidden"\}/);
   assert.match(frame, /shellOrigin\(window\.location\.hostname\)/);
   assert.doesNotMatch(frame, /postMessage\([^)]*"\*"/);
-  assert.match(read("apps/web/bitcafe/accounts.tsx"), /src=\{`\$\{origin\}\/accounts`\}/);
+  assert.match(read("apps/web/bitcafe/accounts.tsx"), /<FramedAppPage title="Accounts" path="\/accounts" \/>/);
+  assert.match(read("apps/web/bitcafe/alerts.tsx"), /<FramedAppPage title="Alerts" path="\/alerts" \/>/);
+  assert.match(frame, /src=\{`\$\{origin\}\$\{props\.path\}`\}/);
   // without the brand pass Agents frames T3 itself; both iframe pages carry the collapsed-sidebar toggle
   const agentsPage = read("apps/web/bitcafe/agents.tsx");
   assert.match(agentsPage, /^const KEPT_MOUNTED = false;$/m);
   assert.match(agentsPage, /KEPT_MOUNTED \? null : origin \?/);
   assert.match(agentsPage, /src=\{`\$\{origin\}\/\?bare=1`\}/);
-  for (const page of [agentsPage, read("apps/web/bitcafe/accounts.tsx")])
-    assert.match(page, /<CollapsedSidebarToggle \/>/);
+  assert.match(agentsPage, /<CollapsedSidebarToggle \/>/);
+  assert.match(frame, /export function FramedAppPage[\s\S]*<CollapsedSidebarToggle \/>/);
   assert.match(frame, /if \(!sidebarCollapsed\) return null;[\s\S]*<AppSidebarToggleButton \/>/);
+  // the toggle is a tab on the left edge, centred: never T3's top-left toggle or bottom-left settings
+  assert.match(frame, /className="absolute top-1\/2 left-0 [^"]*-translate-y-1\/2[^"]*rounded-r-md/);
+  // Agents moves Plane's sidebar aside on the way in and brings it back on the way out
+  assert.match(agentsPage, /useSidebarAsideOnAgents\(\);/);
+  assert.match(frame, /asideSidebar\(\s*theme,[\s\S]*reaction\(\(\) => theme\.sidebarCollapsed, onChange\)/);
+
+  // hub pages: no header bar, the collapsed-sidebar tab inside their content
+  const common = read("apps/web/bitcafe/common.tsx");
+  assert.doesNotMatch(common, /AppHeader|Breadcrumbs/);
+  assert.match(common, /<ContentWrapper>\s*<div [^>]*>\s*<CollapsedSidebarToggle \/>/);
+  const channels = read("apps/web/bitcafe/channels.tsx");
+  assert.match(channels, /placeholder="Search messages…"/);
+  assert.match(channels, /rounded-lg border border-subtle bg-surface-2/);
 
   const menu = read("apps/web/bitcafe/bottom-menu.tsx");
   for (const needle of [
@@ -748,6 +851,7 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
     '<WorkspaceMenuRoot variant="top-navigation" />',
     "<UserMenuRoot />",
     "href={`/${slug}/accounts`}",
+    "href={`/${slug}/alerts`}",
     "href={`/${slug}/notifications/`}",
     "setTheme(next);",
     "postShellTheme(next);",
