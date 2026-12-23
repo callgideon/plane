@@ -3,16 +3,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-// Agent inbox and Channels in the workspace sidebar, under Home (one seam line in sidebar-menu-items.tsx), shown
-// only to a person with a hub2 key set up here.
+// The top of the workspace sidebar, above Home (one seam line in sidebar-menu-items.tsx): Agents for every member,
+// then Agent inbox and Channels only for a person with a hub2 key set up here.
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { ListItem, ListItemLabel } from "@makeplane/propel/components/list";
 import { ListItemLink } from "@makeplane/propel/elements/list";
-import { HashOutline, InboxOutline } from "@makeplane/propel/icons";
+import { AiStar1Outline, HashOutline, InboxOutline } from "@makeplane/propel/icons";
 import { useHubSpaces } from "./hub";
 
-const ITEMS = [
+const AGENTS = { path: "agents", label: "Agents", Icon: AiStar1Outline };
+const HUB_ITEMS = [
   { path: "agent-inbox", label: "Agent inbox", Icon: InboxOutline },
   { path: "channels", label: "Channels", Icon: HashOutline },
 ];
@@ -22,10 +23,11 @@ export function BitcafeSidebarItems() {
   const pathname = usePathname();
   const slug = workspaceSlug?.toString() ?? "";
   const { data } = useHubSpaces(slug);
-  if (!slug || !data?.length) return null;
+  if (!slug) return null;
+  const items = data?.length ? [AGENTS, ...HUB_ITEMS] : [AGENTS];
   return (
     <>
-      {ITEMS.map(({ path, label, Icon }) => {
+      {items.map(({ path, label, Icon }) => {
         const href = `/${slug}/${path}`;
         return (
           <ListItem key={path} density="comfortable">

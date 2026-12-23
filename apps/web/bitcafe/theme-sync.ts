@@ -36,6 +36,38 @@ export function messageMode(
   return data.mode === "light" || data.mode === "dark" ? data.mode : null;
 }
 
+/** Whether a message asks for Plane's search: { type: "bitcafe:search" } from the shell origin and a known window. */
+export function isSearchMessage(
+  event: { origin: string; source: unknown; data: unknown },
+  expectedOrigin: string | null,
+  sources: unknown[]
+): boolean {
+  if (!expectedOrigin || event.origin !== expectedOrigin || !event.source || !sources.includes(event.source))
+    return false;
+  const data = event.data as { type?: unknown } | null;
+  return !!data && typeof data === "object" && data.type === "bitcafe:search";
+}
+
+/** Whether a path is the Agents page of the workspace, where the kept-mounted T3 frame shows. */
+export function isAgentsPath(pathname: string, slug: string): boolean {
+  return !!slug && (pathname === `/${slug}/agents` || pathname.startsWith(`/${slug}/agents/`));
+}
+
+/** Light or dark for a Plane theme name (contrast variants count as their base; anything else is dark). */
+export function modeOf(theme: string | undefined): Mode {
+  return (theme ?? "").includes("light") ? "light" : "dark";
+}
+
+/** Tells each Bitcafe frame (Agents, Accounts) the mode, pinned to the app origin so no other page can read it. */
+export function postTheme(
+  mode: Mode,
+  frames: Iterable<{ contentWindow: { postMessage(m: unknown, o: string): void } | null }>,
+  origin: string | null
+): void {
+  if (!origin) return;
+  for (const frame of frames) frame.contentWindow?.postMessage({ type: "bitcafe:theme", mode }, origin);
+}
+
 /** Whether the theme on <html> must change to follow the shell; contrast variants and a custom theme stay. */
 export function needsChange(current: string | undefined, mode: Mode): boolean {
   if (current === "custom") return false;
