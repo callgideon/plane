@@ -19,11 +19,16 @@ commit = lambda ref: subprocess.run(["git", "rev-parse", "-q", "--verify", f"{re
                                     capture_output=True, text=True).stdout.strip()
 if not commit(base) or commit(base) != commit(release[1]):
     sys.exit(f"{base} is not on the same commit as upstream's {release[1]} (fetch upstream's tags)")
-budget = {}
+budget, copies = {}, {}
 for line in Path("bitcafe/SEAMS.md").read_text().splitlines():
     m = re.match(r"\|\s*`([^`]+)`\s*\|\s*(\d+)\s*\|", line)
     if m:
         budget[m[1]] = int(m[2])
+    m = re.match(r"\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*([^|]*?)\s*(\||$)", line)
+    if m:
+        if not re.fullmatch(r"[0-9a-f]{40}", m[3]):
+            sys.exit(f"bitcafe/SEAMS.md: copy {m[1]} pins {m[3]!r}, not a 40-hex blob id")
+        copies[m[1]] = (m[2], m[3])
 
 ours = re.compile(r"(^|/)bitcafe/|^\.github/workflows/bitcafe[^/]*\.yml$")
 # BASE must be merged: a tag moved ahead without merging its release would make every upstream file look ours.
@@ -46,5 +51,9 @@ for row in out.splitlines():
         bad.append(f"{path}: {n} lines changed, its seam budget is {budget[path]}")
 for path in sorted(set(budget) - {r.split("\t")[2] for r in out.splitlines()}):
     bad.append(f"{path}: listed in bitcafe/SEAMS.md but unchanged (drop it)")
-print("\n".join(bad) or f"ok: {len(budget)} seams within budget against {base}")
+for copy, (upstream, pinned) in sorted(copies.items()):
+    blob = subprocess.run(["git", "rev-parse", f"HEAD:{upstream}"], capture_output=True, text=True).stdout.strip()
+    if blob != pinned:
+        bad.append(f"{copy}: its upstream {upstream} is now {blob or 'gone'}, pinned {pinned}; update the copy")
+print("\n".join(bad) or f"ok: {len(budget)} seams within budget, {len(copies)} copies current against {base}")
 sys.exit(1 if bad else 0)

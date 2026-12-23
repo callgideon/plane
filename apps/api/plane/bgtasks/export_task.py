@@ -19,6 +19,7 @@ from django.utils import timezone
 from django.db.models import Prefetch, Q
 
 # Module imports
+from bitcafe.storage import prefix as s3_prefix  # bitcafe seam
 from plane.app.permissions import ROLE, visible_relation_prefetches
 from plane.db.models import ExporterHistory, Issue, IssueAssignee, IssueComment, IssueSubscriber
 from plane.utils.exception_logger import log_exception
@@ -45,6 +46,7 @@ def upload_to_s3(zip_file: io.BytesIO, workspace_id: UUID, token_id: str, slug: 
     Upload a ZIP file to S3 and generate a presigned URL.
     """
     file_name = f"{workspace_id}/export-{slug}-{token_id}-{str(timezone.now().date())}.zip"
+    file_name = s3_prefix() + file_name  # bitcafe seam: under PLANE_S3_PREFIX
     expires_in = 7 * 24 * 60 * 60
 
     if settings.USE_MINIO:

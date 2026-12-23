@@ -1,8 +1,7 @@
-# bitcafe's checks for the fork: seams within budget, our unit tests, and the no-phone-home test.
+# bitcafe's checks for the fork: seams within budget, our unit tests (sign-in on Postgres), the proxy listeners and the no-phone-home test.
 name: bitcafe
 on:
-  pull_request:
-    branches: [main]
+  pull_request:  # every base, so stacked PRs run too
   push:
     branches: [main]
   workflow_dispatch:
@@ -26,6 +25,12 @@ jobs:
     defaults:
       run:
         working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:17.12-bookworm
+        env: { POSTGRES_PASSWORD: ci-only }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -33,11 +38,36 @@ jobs:
           version: "0.12.21"
       - run: uv sync --frozen
       - run: uv run --frozen ruff check bitcafe && uv run --frozen ruff format --check bitcafe
+      - run: uv run --frozen python manage.py makemigrations --check --dry-run
+        env:
+          SECRET_KEY: ci-only
+          DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/postgres
+          REDIS_URL: redis://127.0.0.1:1/
       - run: uv run --frozen pytest bitcafe/tests -p no:cacheprovider
         env:
           SECRET_KEY: ci-only
-          DATABASE_URL: postgresql://x:x@127.0.0.1:1/x
+          DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/plane
           REDIS_URL: redis://127.0.0.1:1/
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --filter "web..."
+      - run: pnpm exec turbo run check:types --filter=web
+        env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1" }
+      - run: pnpm exec oxlint bitcafe && pnpm exec oxfmt --check bitcafe
+        working-directory: apps/web
+
+  proxy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bitcafe/proxy/test/test.sh
 
   no-phone-home:
     runs-on: ubuntu-latest

@@ -1,0 +1,67 @@
+# bitcafe's Plane proxy: mounted over the plane-proxy image's /etc/caddy/Caddyfile (whiteboard systems/plane).
+# Routes are upstream apps/proxy/Caddyfile.ce's plane_proxy (SEAMS.md pins its hash), without MinIO: uploads go to S3.
+# No TLS here: Pangolin terminates TLS for people, and agents use the main listener on the private network.
+
+(plane_routes) {
+	request_body {
+		max_size {$FILE_SIZE_LIMIT:5242880}
+	}
+
+	redir /spaces /spaces/ permanent
+	reverse_proxy /spaces/* space:3000
+
+	redir /god-mode /god-mode/ permanent
+	reverse_proxy /god-mode/* admin:3000
+
+	reverse_proxy /live/* live:3000
+
+	reverse_proxy /api/* api:8000
+
+	reverse_proxy /auth/* api:8000
+
+	reverse_proxy /static/* api:8000
+
+	reverse_proxy /* web:3000
+}
+
+# Only these /auth paths stay open: the CSRF token the web app fetches, and signing out.
+# Every other sign-in or sign-up path is closed: the one sign-in is Pangolin's.
+(closed_auth) {
+	@closed_auth {
+		path /auth/*
+		not path /auth/get-csrf-token/ /auth/sign-out/ /auth/spaces/sign-out/
+	}
+	respond @closed_auth 404
+}
+
+{
+	auto_https off
+	admin off
+	servers {
+		max_header_size 25MB
+	}
+}
+
+# Main listener: agents (API keys) and bitcafe's server. No person signs in here, so the gate's headers are
+# deleted. God-mode stays here only, for an admin over an SSH tunnel.
+:80 {
+	request_header -X-Bitcafe-Gate
+	request_header -Remote-*
+	import closed_auth
+	import plane_routes
+}
+
+# Gate listener: only Pangolin's Newt connector reaches it (whiteboard systems/plane nft fence). Badger set
+# Remote-* for the signed-in person; the secret tells the API this request came through here (bitcafe/sso.py).
+:8090 {
+	request_header X-Bitcafe-Gate {$BITCAFE_GATE_SECRET}
+	import closed_auth
+	@admin path /god-mode /god-mode/* /api/instances/admins/*
+	respond @admin 404
+	# bitcafe's Board tab frames Plane; nothing else may
+	header {
+		-X-Frame-Options
+		Content-Security-Policy "frame-ancestors 'self' {$BITCAFE_FRAME_ANCESTORS}"
+	}
+	import plane_routes
+}

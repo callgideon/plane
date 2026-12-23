@@ -55,11 +55,23 @@ cases = {
     "unlisted file deleted": (lambda root: [write("seam.txt", "a\nB\nc\n")(root), (root / "other file.txt").unlink()], 1),
     "new upstream-looking file": (lambda root: [write("seam.txt", "a\nB\nc\n")(root), write("new.txt", "n\n")(root)], 1),
 }
+# A copy pins its upstream file's blob ("x\n" is other file.txt at the base).
+BLOB = subprocess.run(["git", "hash-object", "--stdin"], input=b"x\n", capture_output=True, check=True).stdout
+COPY = "| Copy | Upstream | Blob |\n|---|---|---|\n| `bitcafe/copy` | `other file.txt` | {} |\n"
+within = write("seam.txt", "a\nB\nc\n")
+copies = {
+    "copy current": (within, 0, SEAMS + COPY.format(BLOB.decode().strip())),
+    "copy behind its upstream": (within, 1, SEAMS + COPY.format("0" * 40)),
+    "copy pin too short": (within, 1, SEAMS + COPY.format("0" * 39)),
+    "copy pin too long": (within, 1, SEAMS + COPY.format("0" * 41)),
+    "copy row without its last bar": (within, 1, SEAMS + COPY.format("abc").replace("abc |", "abc")),
+}
 failed = [name for name, (change, want) in cases.items() if run(change) != want]
-if run(write("seam.txt", "a\nB\nc\n"), base_ahead=True) != 1:
+failed += [name for name, (change, want, seams) in copies.items() if run(change, seams) != want]
+if run(within, base_ahead=True) != 1:
     failed.append("BASE ahead of HEAD, never merged")
 for bad in ("HEAD~1\n", "v1.0.0\n", "base/v9.9.9\n"):  # not a release tag, or no such upstream release
     if run(write("seam.txt", "a\nB\nc\n"), base_file=bad) != 1:
         failed.append(f"BASE {bad.strip()}")
-print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases) + 4} drift cases")
+print("\n".join(f"FAIL: {n}" for n in failed) or f"ok: {len(cases) + len(copies) + 4} drift cases")
 sys.exit(1 if failed else 0)
