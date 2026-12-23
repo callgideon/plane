@@ -80,6 +80,18 @@ def test_refused_people(env):
     assert me(c, **gate(email="gone@bitcafe.example"))[0] == 200
     User.objects.filter(email="gone@bitcafe.example").update(is_active=False)
     assert me(c, **gate(email="gone@bitcafe.example"))[0] == 403
+    assert me(Client(), **gate(email="x" * 250 + "@bitcafe.example"))[0] == 403
+
+
+@pytest.mark.django_db
+def test_an_account_turned_bot_loses_its_session_and_is_refused_on_every_method(env):
+    c = Client()
+    assert me(c, **gate(email="turned@bitcafe.example"))[0] == 200
+    User.objects.filter(email="turned@bitcafe.example").update(is_bot=True)
+    assert me(c, **gate(email="turned@bitcafe.example"))[0] == 403
+    assert me(c)[0] == 401
+    r = c.post("/api/users/me/onboard/", {}, content_type="application/json", **gate(email="turned@bitcafe.example"))
+    assert r.status_code == 403
 
 
 @pytest.mark.django_db

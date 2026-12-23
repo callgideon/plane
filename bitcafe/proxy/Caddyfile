@@ -46,11 +46,7 @@
 # deleted. God-mode stays here only, for an admin over an SSH tunnel.
 :80 {
 	request_header -X-Bitcafe-Gate
-	request_header -Remote-User
-	request_header -Remote-Email
-	request_header -Remote-Name
-	request_header -Remote-Role
-	request_header -Remote-User-Id
+	request_header -Remote-*
 	import closed_auth
 	import plane_routes
 }

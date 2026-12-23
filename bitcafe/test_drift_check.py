@@ -62,6 +62,8 @@ within = write("seam.txt", "a\nB\nc\n")
 copies = {
     "copy current": (within, 0, SEAMS + COPY.format(BLOB.decode().strip())),
     "copy behind its upstream": (within, 1, SEAMS + COPY.format("0" * 40)),
+    "copy pin too short": (within, 1, SEAMS + COPY.format("0" * 39)),
+    "copy pin too long": (within, 1, SEAMS + COPY.format("0" * 41)),
 }
 failed = [name for name, (change, want) in cases.items() if run(change) != want]
 failed += [name for name, (change, want, seams) in copies.items() if run(change, seams) != want]

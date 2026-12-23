@@ -30,6 +30,7 @@ GATE_HEADER = "HTTP_X_BITCAFE_GATE"
 EMAIL_HEADER = "HTTP_REMOTE_EMAIL"
 NAME_HEADER = "HTTP_REMOTE_NAME"
 MEMBER = 15
+EMAIL_MAX = User._meta.get_field("email").max_length
 
 
 def gate_email(request):
@@ -44,7 +45,11 @@ def gate_email(request):
         validate_email(email)
     except ValidationError:
         return ""
-    return email
+    return email if len(email) <= EMAIL_MAX else ""
+
+
+def may_sign_in(user):
+    return user.is_active and not user.is_bot
 
 
 def _new_user(email, name):
@@ -75,7 +80,7 @@ def person(email, name=""):
                 user = _new_user(email, name)
         except IntegrityError:  # the same person's first two requests raced; the other one created it
             user = User.objects.filter(email=email).first()
-    if user is None or user.is_bot or not user.is_active:
+    if user is None or not may_sign_in(user):
         return None
     return user
 
@@ -90,15 +95,18 @@ class GateSignIn:
         if email is None or "instances" in request.path:
             return self.get_response(request)
         signed_in = request.user.is_authenticated
-        if signed_in and request.user.email == email:
+        if signed_in and request.user.email == email and may_sign_in(request.user):
             return self.get_response(request)
         if signed_in:
             logout(request)
         if not email:
             return HttpResponseForbidden("bitcafe sign-in: no person on this request")
-        if request.method in ("GET", "HEAD"):
-            user = person(email, request.META.get(NAME_HEADER, ""))
-            if user is None:
-                return HttpResponseForbidden("bitcafe sign-in: this account may not sign in")
+        page = request.method in ("GET", "HEAD")  # only a page load signs in
+        user = person(email, request.META.get(NAME_HEADER, "")) if page else User.objects.filter(email=email).first()
+        if not page and user is None:
+            return self.get_response(request)  # goes on signed out; their first page load creates them
+        if user is None or not may_sign_in(user):
+            return HttpResponseForbidden("bitcafe sign-in: this account may not sign in")
+        if page:
             user_login(request, user, is_app=True)
         return self.get_response(request)

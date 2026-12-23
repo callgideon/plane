@@ -6,7 +6,7 @@ import urllib.request
 
 main, gate = sys.argv[1], sys.argv[2]
 SECRET = "test-gate-secret"
-FORGED = {"X-Bitcafe-Gate": "forged", "Remote-Email": "intruder@example.com", "Remote-Name": "Intruder"}
+FORGED = {"X-Bitcafe-Gate": "forged", "Remote-Email": "intruder@example.com", "Remote-Name": "Intruder", "Remote-Department": "x"}
 
 
 def call(base, path, headers=None, method="GET"):
@@ -21,7 +21,7 @@ def call(base, path, headers=None, method="GET"):
 # Main listener: the gate's headers never pass, closed sign-in paths 404, god-mode stays.
 status, headers, seen = call(main, "/api/users/me/", FORGED)
 assert status == 200 and seen["port"] == 8000, (status, seen)
-for name in ("x-bitcafe-gate", "remote-email", "remote-name"):
+for name in ("x-bitcafe-gate", "remote-email", "remote-name", "remote-department"):
     assert name not in seen["headers"], f"main listener passed {name}"
 assert call(main, "/auth/sign-in/", method="POST")[0] == 404
 assert call(main, "/auth/magic-generate/", method="POST")[0] == 404
