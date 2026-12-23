@@ -5,7 +5,7 @@
 
 // Accounts & providers: the Bitcafe app's /accounts page, framed full-bleed.
 import { PageHead } from "@/components/core/page-title";
-import { BitcafeFrame, appOrigin } from "./agents-frame";
+import { BitcafeFrame, CollapsedSidebarToggle, appOrigin } from "./agents-frame";
 import { Problem } from "./common";
 
 export default function AccountsPage() {
@@ -13,6 +13,7 @@ export default function AccountsPage() {
   return (
     <>
       <PageHead title="Accounts" />
+      <CollapsedSidebarToggle />
       {origin ? (
         <BitcafeFrame src={`${origin}/accounts`} title="Accounts" />
       ) : (

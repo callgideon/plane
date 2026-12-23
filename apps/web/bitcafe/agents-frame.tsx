@@ -10,6 +10,8 @@
 import { useEffect, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams, usePathname } from "next/navigation";
+import { AppSidebarToggleButton } from "@/components/sidebar/sidebar-toggle-button";
+import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { usePowerK } from "@/hooks/store/use-power-k";
 import { Problem } from "./common";
 import { isAgentsPath, isSearchMessage, modeOf, postTheme, shellOrigin } from "./theme-sync";
@@ -40,6 +42,17 @@ export function BitcafeFrame(props: { src: string; title: string; className?: st
     />
   );
 }
+
+/** Agents and Accounts have no page header, so with the sidebar collapsed (and always below 768px) this is the way back. */
+export const CollapsedSidebarToggle = observer(function CollapsedSidebarToggle() {
+  const { sidebarCollapsed } = useAppTheme();
+  if (!sidebarCollapsed) return null;
+  return (
+    <div className="absolute top-1.5 left-1.5 z-20 rounded-md border border-subtle bg-surface-1 shadow-sm">
+      <AppSidebarToggleButton />
+    </div>
+  );
+});
 
 export const BitcafeAgentsFrame = observer(function BitcafeAgentsFrame() {
   const { workspaceSlug } = useParams();

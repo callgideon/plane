@@ -234,6 +234,11 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
     assert.match(workspaceLayout, /^( *)<Outlet \/>\n\1<BitcafeAgentsFrame \/>\n *<\/main>/m);
     assert.doesNotMatch(workspaceLayout, /rounded-lg border/);
     assert.equal(workspaceLayout.match(/<BitcafeAgentsFrame \/>/g).length, 1, "mounted once");
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, "apps/web/bitcafe/agents.tsx"), "utf8"),
+      /^const KEPT_MOUNTED = true;$/m,
+      "branded: the layout's frame is the only one"
+    );
     const sidebarWrapper = fs.readFileSync(
       path.join(tmpDir, "apps/web/components/sidebar/sidebar-wrapper.tsx"),
       "utf8"
@@ -711,10 +716,10 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
 
   // Agents above Home: the bitcafe items render before Plane's static items; Agents first and not hub-gated
   const menuItems = read("apps/web/components/workspace/sidebar/sidebar-menu-items.tsx");
-  assert.ok(
-    menuItems.indexOf("<BitcafeSidebarItems />") < menuItems.indexOf("filteredStaticNavigationItems.map"),
-    "BitcafeSidebarItems above Home"
-  );
+  const itemsAt = menuItems.indexOf("<BitcafeSidebarItems />");
+  const homeAt = menuItems.indexOf("filteredStaticNavigationItems.map");
+  assert.ok(itemsAt >= 0 && homeAt >= 0, "both present");
+  assert.ok(itemsAt < homeAt, "BitcafeSidebarItems above Home");
   const sidebar = read("apps/web/bitcafe/sidebar.tsx");
   assert.match(sidebar, /const items = data\?\.length \? \[AGENTS, \.\.\.HUB_ITEMS\] : \[AGENTS\];/);
   assert.match(sidebar, /const AGENTS = \{ path: "agents", label: "Agents"/);
@@ -728,7 +733,14 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
   assert.match(frame, /shellOrigin\(window\.location\.hostname\)/);
   assert.doesNotMatch(frame, /postMessage\([^)]*"\*"/);
   assert.match(read("apps/web/bitcafe/accounts.tsx"), /src=\{`\$\{origin\}\/accounts`\}/);
-  assert.match(read("apps/web/bitcafe/agents.tsx"), /return <PageHead title="Agents" \/>;/);
+  // without the brand pass Agents frames T3 itself; both iframe pages carry the collapsed-sidebar toggle
+  const agentsPage = read("apps/web/bitcafe/agents.tsx");
+  assert.match(agentsPage, /^const KEPT_MOUNTED = false;$/m);
+  assert.match(agentsPage, /KEPT_MOUNTED \? null : origin \?/);
+  assert.match(agentsPage, /src=\{`\$\{origin\}\/\?bare=1`\}/);
+  for (const page of [agentsPage, read("apps/web/bitcafe/accounts.tsx")])
+    assert.match(page, /<CollapsedSidebarToggle \/>/);
+  assert.match(frame, /if \(!sidebarCollapsed\) return null;[\s\S]*<AppSidebarToggleButton \/>/);
 
   const menu = read("apps/web/bitcafe/bottom-menu.tsx");
   for (const needle of [

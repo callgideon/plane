@@ -35,7 +35,7 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
   const slug = workspaceSlug?.toString() ?? "";
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const { sidebarCollapsed, toggleAnySidebarDropdown } = useAppTheme();
+  const { toggleAnySidebarDropdown } = useAppTheme();
   const { togglePowerKModal } = usePowerK();
   const { data: user } = useUser();
   const { updateUserTheme } = useUserProfile();
@@ -122,18 +122,13 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
         onClick={() => setOpen((o) => !o)}
         className={cn("flex w-full items-center gap-2 rounded-md p-1 hover:bg-layer-transparent-hover", {
           "bg-layer-transparent-selected": open,
-          "w-fit": sidebarCollapsed,
         })}
       >
         <Avatar alt={name} fallback={name[0]?.toUpperCase()} src={getFileURL(user?.avatar_url ?? "")} size="sm" />
-        {!sidebarCollapsed && (
-          <>
-            <span className="min-w-0 flex-grow truncate text-left text-body-sm-medium text-primary">
-              {currentWorkspace?.name ?? ""}
-            </span>
-            <ChevronUpOutline className="size-4 flex-shrink-0 text-placeholder" />
-          </>
-        )}
+        <span className="min-w-0 flex-grow truncate text-left text-body-sm-medium text-primary">
+          {currentWorkspace?.name ?? ""}
+        </span>
+        <ChevronUpOutline className="size-4 flex-shrink-0 text-placeholder" />
       </button>
     </div>
   );

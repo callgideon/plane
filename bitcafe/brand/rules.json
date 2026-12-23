@@ -1238,6 +1238,13 @@
       "find": "import \\{ Outlet \\} from \"react-router\";\\n(?!import \\{ BitcafeAgentsFrame \\})",
       "replace": "import { Outlet } from \"react-router\";\nimport { BitcafeAgentsFrame } from \"@/bitcafe/agents-frame\";\n",
       "afterCheck": "import { BitcafeAgentsFrame } from \"@/bitcafe/agents-frame\";"
+    },
+    {
+      "id": "web-agents-kept-mounted",
+      "file": "apps/web/bitcafe/agents.tsx",
+      "find": "const KEPT_MOUNTED = false;",
+      "replace": "const KEPT_MOUNTED = true;",
+      "afterCheck": "const KEPT_MOUNTED = true;"
     }
   ],
   "sourceLineRules": [
