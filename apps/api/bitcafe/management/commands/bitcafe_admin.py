@@ -1,0 +1,140 @@
+# Copyright (c) 2026-present Cambria Research and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""bitcafe's setup of Plane, for whiteboard systems/plane's runbook. Each subcommand is safe to run again.
+
+workspace <slug> <name> <owner-email>   the one workspace; the owner (created as bitcafe/sso.py would) is its admin
+project <slug> <KEY> <name>             a project per hub2 space, keyed by the space's team key; the owner is admin
+agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bitcafe.invalid, no password, not a
+                                        bot so it can be an assignee) as a member of the workspace and the projects.
+                                        With --token, a new API key is the only line on stdout (everything else goes
+                                        to stderr): pipe it into the agent's 600 key file, never to a terminal.
+                                        An agent with a key already is refused unless --rotate, which ends it first.
+"""
+
+import re
+import uuid
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+
+from bitcafe.sso import person
+from plane.db.models import (
+    Profile,
+    Project,
+    ProjectIdentifier,
+    ProjectMember,
+    State,
+    User,
+    Workspace,
+    WorkspaceMember,
+)
+from plane.db.models.api import APIToken
+from plane.db.models.state import DEFAULT_STATES
+
+ADMIN, MEMBER = 20, 15
+AGENT_DOMAIN = "agents.bitcafe.invalid"
+LOGIN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+KEY = re.compile(r"[A-Z][A-Z0-9]{0,11}")
+TOKEN_LABEL = "bitcafe"
+
+
+def membership(model, role, **where):
+    row, created = model.objects.get_or_create(**where, defaults={"role": role})
+    if not created and (not row.is_active or row.role < role):
+        row.is_active, row.role = True, max(row.role, role)
+        row.save(update_fields=["is_active", "role"])
+    return row
+
+
+class Command(BaseCommand):
+    help = __doc__
+
+    def add_arguments(self, parser):
+        sub = parser.add_subparsers(dest="cmd", required=True)
+        w = sub.add_parser("workspace")
+        w.add_argument("slug")
+        w.add_argument("name")
+        w.add_argument("owner_email")
+        p = sub.add_parser("project")
+        p.add_argument("slug")
+        p.add_argument("key")
+        p.add_argument("name")
+        a = sub.add_parser("agent")
+        a.add_argument("slug")
+        a.add_argument("login")
+        a.add_argument("--project", action="append", default=[])
+        a.add_argument("--token", action="store_true")
+        a.add_argument("--rotate", action="store_true")
+
+    def handle(self, *args, cmd, **o):
+        with transaction.atomic():
+            getattr(self, cmd)(**{k: v for k, v in o.items() if k in self.ARGS[cmd]})
+
+    ARGS = {
+        "workspace": ("slug", "name", "owner_email"),
+        "project": ("slug", "key", "name"),
+        "agent": ("slug", "login", "project", "token", "rotate"),
+    }
+
+    def workspace(self, slug, name, owner_email):
+        owner = person(owner_email.strip().lower())
+        if owner is None:
+            raise CommandError(f"{owner_email} may not own a workspace (a bot or deactivated)")
+        ws, _ = Workspace.objects.get_or_create(slug=slug, defaults={"name": name, "owner": owner})
+        membership(WorkspaceMember, ADMIN, workspace=ws, member=owner)
+        self.stderr.write(f"workspace {ws.slug}: owner {owner.email}")
+
+    def project(self, slug, key, name):
+        if not KEY.fullmatch(key.upper()):
+            raise CommandError("KEY is a team key: a letter, then letters or digits, at most 12")
+        ws = self.ws(slug)
+        project = Project.objects.filter(workspace=ws, identifier=key.upper()).first()
+        if project is None:
+            project = Project.objects.create(workspace=ws, name=name, identifier=key.upper())
+            ProjectIdentifier.objects.create(name=project.identifier, project=project, workspace=ws)
+            State.objects.bulk_create(
+                State(
+                    name=s["name"],
+                    color=s["color"],
+                    project=project,
+                    sequence=s["sequence"],
+                    workspace=ws,
+                    group=s["group"],
+                    default=s.get("default", False),
+                )
+                for s in DEFAULT_STATES
+            )
+        membership(ProjectMember, ADMIN, workspace=ws, project=project, member=ws.owner)
+        self.stderr.write(f"project {project.identifier} in {ws.slug}")
+
+    def agent(self, slug, login, project, token, rotate):
+        if not LOGIN.fullmatch(login):
+            raise CommandError("login is lowercase letters, digits, . _ -")
+        ws = self.ws(slug)
+        email = f"{login}@{AGENT_DOMAIN}"
+        user = User.objects.filter(email=email).first()
+        if user is None:
+            user = User(email=email, username=uuid.uuid4().hex, display_name=login, first_name=login)
+            user.set_unusable_password()
+            user.save()
+            Profile.objects.create(user=user, is_onboarded=True, last_workspace_id=ws.id)
+        membership(WorkspaceMember, MEMBER, workspace=ws, member=user)
+        for key in project:
+            p = Project.objects.filter(workspace=ws, identifier=key.upper()).first()
+            if p is None:
+                raise CommandError(f"no project {key.upper()} in {slug}")
+            membership(ProjectMember, MEMBER, workspace=ws, project=p, member=user)
+        self.stderr.write(f"agent {login}: {email} in {ws.slug} {' '.join(k.upper() for k in project)}".rstrip())
+        if token:
+            tokens = APIToken.objects.filter(user=user, label=TOKEN_LABEL, is_active=True)
+            if tokens.exists() and not rotate:
+                raise CommandError(f"{login} has a key already: pass --rotate to replace it")
+            tokens.update(is_active=False)
+            key = APIToken.objects.create(user=user, workspace=ws, label=TOKEN_LABEL, user_type=0)
+            self.stdout.write(key.token)
+
+    def ws(self, slug):
+        ws = Workspace.objects.filter(slug=slug).first()
+        if ws is None:
+            raise CommandError(f"no workspace {slug}: run `workspace` first")
+        return ws
