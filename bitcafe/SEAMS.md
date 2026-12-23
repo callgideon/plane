@@ -47,5 +47,6 @@ User-configured integrations (OAuth providers, SMTP, Unsplash, LLM keys, webhook
 - `GET|POST /api/v1/workspaces/<slug>/projects/<project>/work-items/<id>/hub-links/` and `DELETE .../hub-links/<link>/`: a POST of the same link again answers 200, not a second row.
 - `GET /api/v1/workspaces/<slug>/hub-links/?kind=task&ref=<key>`: the work items linked to one hub2 task or agent.
 - `GET|POST /api/v1/workspaces/<slug>/projects/<project>/pages/` and `GET .../pages/<page>/`: Plane CE has no Pages API. A page made here holds sanitised HTML; Plane's live server builds the document from it on first open. Edits stay in the editor, since a write under an open editor would be overwritten.
-  Only active project admins and members reach them; guests do not.
-  `apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
+
+Only active project admins and members reach them; guests do not.
+`apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
