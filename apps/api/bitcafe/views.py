@@ -17,12 +17,14 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from bitcafe import hub
 from bitcafe.models import IssueHubLink
+from plane.authentication.session import BaseSessionAuthentication
 from plane.api.middleware.api_authentication import APIKeyAuthentication
 from plane.api.rate_limit import ApiKeyRateThrottle
 from plane.app.serializers import PageSerializer
 from plane.bgtasks.page_transaction_task import page_transaction
-from plane.db.models import Issue, Page, ProjectMember
+from plane.db.models import Issue, Page, ProjectMember, WorkspaceMember
 from plane.db.models.project import ROLE
 from plane.utils.exception_logger import log_exception
 
@@ -186,3 +188,47 @@ class Pages(Base):
 class PageDetail(Base):
     def get(self, request, slug, project_id, page_id):
         return Response(page_json(get_object_or_404(pages(request, slug, project_id), pk=page_id), body=True))
+
+
+class WorkspaceMemberOnly(BasePermission):
+    """A signed-in person (session) who is an active admin or member of the workspace; guests and keys are not."""
+
+    def has_permission(self, request, view):
+        return (
+            request.user.is_authenticated
+            and WorkspaceMember.objects.filter(
+                member=request.user,
+                workspace__slug=view.kwargs["slug"],
+                workspace__deleted_at__isnull=True,
+                is_active=True,
+                role__gte=15,
+            ).exists()
+        )
+
+
+class HubBase(APIView):
+    # People only, through Plane's own origin-checked session: agents call hub2 with their own keys, not through here.
+    authentication_classes = [BaseSessionAuthentication]
+    permission_classes = [WorkspaceMemberOnly]
+
+
+class HubSpaces(HubBase):
+    def get(self, request, slug):
+        try:
+            return Response({"spaces": hub.spaces(request.user.email)})
+        except OSError:
+            log_exception(RuntimeError("bitcafe hub: the people file could not be read"))
+            return Response({"error": "hub_key", "message": "the hub's people file could not be read"}, status=503)
+
+
+class HubOp(HubBase):
+    def post(self, request, slug, op):
+        if not isinstance(request.data, dict):
+            return Response({"error": "body", "message": "the body must be a JSON object"}, status=400)
+        try:
+            return Response(hub.call(request.user.email, op, request.data))
+        except hub.HubError as e:
+            return Response({"error": e.error, "message": e.message}, status=e.status)
+        except OSError:  # the people file or a key file could not be read
+            log_exception(RuntimeError("bitcafe hub: the people file or a key file could not be read"))
+            return Response({"error": "hub_key", "message": "your hub key could not be read"}, status=503)
