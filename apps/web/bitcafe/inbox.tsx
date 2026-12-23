@@ -164,17 +164,26 @@ function Section(props: { title: string; count?: number; children: React.ReactNo
 }
 
 function Asks(props: { workspaceSlug: string; space: string; asks?: THubAsk[]; error?: HubError; onDone: () => void }) {
-  if (props.error)
+  // a failed refresh keeps the cards (and any answer being written) mounted, with the error above them
+  if (props.error && !props.asks)
     return <Problem title="Your asks could not be read" description={errorText(props.error)} onRetry={props.onDone} />;
   if (!props.asks) return null;
+  const stale = props.error ? (
+    <div className="px-6 pt-3 text-body-xs-regular text-danger-primary">
+      Could not refresh: {errorText(props.error)}
+    </div>
+  ) : null;
   if (props.asks.length === 0)
     return <Problem title="Nothing waits on you" description={`No open asks in ${props.space}.`} />;
   return (
-    <Section title="Waiting on you" count={props.asks.length}>
-      {props.asks.map((a) => (
-        <AskCard key={a.id} workspaceSlug={props.workspaceSlug} space={props.space} ask={a} onDone={props.onDone} />
-      ))}
-    </Section>
+    <>
+      {stale}
+      <Section title="Waiting on you" count={props.asks.length}>
+        {props.asks.map((a) => (
+          <AskCard key={a.id} workspaceSlug={props.workspaceSlug} space={props.space} ask={a} onDone={props.onDone} />
+        ))}
+      </Section>
+    </>
   );
 }
 
