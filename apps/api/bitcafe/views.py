@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework.authentication import SessionAuthentication
+from rest_framework.exceptions import ParseError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -55,6 +56,11 @@ class Base(APIView):
 
     def get_throttles(self):
         return [ApiKeyRateThrottle()] if isinstance(self.request.successful_authenticator, APIKeyAuthentication) else []
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not isinstance(request.data, dict):  # a JSON array or scalar; form bodies are QueryDicts
+            raise ParseError("the body must be a JSON object")
 
 
 def link_json(link):

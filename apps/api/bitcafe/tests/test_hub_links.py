@@ -69,6 +69,8 @@ def test_links_refuse_bad_input_and_people_outside_the_project(board):
         {"kind": "task"},
     ):
         assert agent.post(url, body, format="json").status_code == 400, body
+    for where in (url, f"{board['base']}/pages/"):
+        assert agent.post(where, [{"kind": "task", "ref": "wb-1"}], format="json").status_code == 400, where
     agent.post(url, {"kind": "task", "ref": "wb-1"}, format="json")
     for who in ("guest", "outsider"):
         assert board[who].get(url).status_code == 403, who
