@@ -70,7 +70,14 @@ export function appHeaderMode(pathname: string, slug: string): AppHeaderMode {
   const base = `/${slug}`;
   if (clean !== base && !clean.startsWith(`${base}/`)) return "full";
   if (clean === `${base}/settings` || clean.startsWith(`${base}/settings/`)) return "none";
-  if (clean === `${base}/projects` || clean.startsWith(`${base}/projects/`)) return "actions";
+  if (
+    clean === `${base}/projects` ||
+    clean.startsWith(`${base}/projects/`) ||
+    clean === `${base}/workspace-views` ||
+    clean.startsWith(`${base}/workspace-views/`)
+  ) {
+    return "actions";
+  }
   if (clean === `${base}/browse` || clean.startsWith(`${base}/browse/`)) return "full";
   return "hidden";
 }

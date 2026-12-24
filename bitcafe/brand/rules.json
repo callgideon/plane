@@ -1318,13 +1318,6 @@
       "afterCheck": "i.key !== \"stickies\" && i.key !== \"drafts\""
     },
     {
-      "id": "web-sidebar-no-workspace-menu",
-      "file": "apps/web/components/workspace/sidebar/sidebar-menu-items.tsx",
-      "find": "\\n *<Collapsible\\n *placement=\"sidebar\"[\\s\\S]*?</Collapsible>",
-      "replace": "",
-      "afterCheck": "!<Collapsible"
-    },
-    {
       "id": "blocks-header-left-attr",
       "file": "packages/blocks/src/layout/header/header.tsx",
       "find": "function LeftItem\\(props: HeaderProps\\) \\{\\n  return \\(\\n    <div\\n      className=\\{cn\\(",

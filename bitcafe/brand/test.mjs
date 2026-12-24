@@ -249,7 +249,7 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
       /border-t border-subtle bg-surface-1 p-2">\n *<BitcafeBottomMenu \/>\n *<\/div>\n *<\/div>/
     );
     assert.doesNotMatch(sidebarWrapper, /WorkspaceEditionBadge|edition-badge/);
-    // the sidebar title is the Bitcafe mark, not "Projects"; Stickies, Drafts and the Workspace group are gone
+    // the sidebar title is the Bitcafe mark, not "Projects"; Stickies and Drafts are hidden, Workspace (Views/Analytics) stays
     assert.match(sidebarWrapper, /^import \{ BitcafeSidebarBrand \} from "@\/bitcafe\/sidebar";$/m);
     assert.match(sidebarWrapper, /\{title === "Projects" \? <BitcafeSidebarBrand \/> : <span [^>]*>\{title\}<\/span>\}/);
     assert.equal(sidebarWrapper.match(/<BitcafeSidebarBrand \/>/g).length, 1, "swapped once");
@@ -258,7 +258,7 @@ test("temp copy: applyBrand is idempotent, produces valid JSON & TSX, compiles w
       "utf8"
     );
     assert.match(menuItems, /personalItems\.filter\(\(i\) => i\.key !== "stickies" && i\.key !== "drafts"\)/);
-    assert.doesNotMatch(menuItems, /<Collapsible|extended-sidebar-toggle|STATIC_PINNED_NAVIGATION_ITEMS_LINKS\.map/);
+    assert.match(menuItems, /<Collapsible[\s\S]*sortedNavigationItems\.map/);
     assert.match(menuItems, /<BitcafeSidebarItems \/>[\s\S]*filteredStaticNavigationItems\.map/);
     // the app rail stays off: its provider is mounted without isEnabled, which defaults to false
     assert.match(
@@ -804,7 +804,6 @@ test("appHeaderMode hides redundant section headers, keeps compact project actio
     "/bitcafe/drafts",
     "/bitcafe/stickies",
     "/bitcafe/analytics/work-items",
-    "/bitcafe/workspace-views/assigned",
     "/bitcafe/active-cycles",
   ]) {
     assert.equal(appHeaderMode(p, "bitcafe"), "hidden", p);
@@ -820,6 +819,8 @@ test("appHeaderMode hides redundant section headers, keeps compact project actio
     "/bitcafe/projects/p1/views",
     "/bitcafe/projects/p1/pages",
     "/bitcafe/projects/p1/cycles",
+    "/bitcafe/workspace-views",
+    "/bitcafe/workspace-views/assigned",
   ]) {
     assert.equal(appHeaderMode(p, "bitcafe"), "actions", p);
   }
