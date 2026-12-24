@@ -3,18 +3,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-// The top of the workspace sidebar, above Home (one seam line in sidebar-menu-items.tsx): Agents for every member,
-// then Agent inbox and Channels only for a person with a hub2 key set up here. The brand pass also puts
+// The top of the workspace sidebar, above Home (one seam line in sidebar-menu-items.tsx): Agents and Dashboards for
+// every member, then Agent inbox and Channels only for a person with a hub2 key set up here. The brand pass also puts
 // BitcafeSidebarBrand in place of the sidebar's "Projects" title and drops Stickies, Drafts and the Workspace group.
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { ListItem, ListItemLabel } from "@makeplane/propel/components/list";
 import { ListItemLink } from "@makeplane/propel/elements/list";
-import { AiStar1Outline, HashOutline, InboxOutline } from "@makeplane/propel/icons";
+import { AiStar1Outline, DashboardsOutline, HashOutline, InboxOutline } from "@makeplane/propel/icons";
 import { PlaneLogo } from "@plane/blocks/icons";
 import { useHubSpaces } from "./hub";
 
 const AGENTS = { path: "agents", label: "Agents", Icon: AiStar1Outline };
+const DASHBOARDS = { path: "dashboards", label: "Dashboards", Icon: DashboardsOutline };
 const HUB_ITEMS = [
   { path: "agent-inbox", label: "Agent inbox", Icon: InboxOutline },
   { path: "channels", label: "Channels", Icon: HashOutline },
@@ -26,7 +27,7 @@ export function BitcafeSidebarItems() {
   const slug = workspaceSlug?.toString() ?? "";
   const { data } = useHubSpaces(slug);
   if (!slug) return null;
-  const items = data?.length ? [AGENTS, ...HUB_ITEMS] : [AGENTS];
+  const items = data?.length ? [AGENTS, DASHBOARDS, ...HUB_ITEMS] : [AGENTS, DASHBOARDS];
   return (
     <>
       {items.map(({ path, label, Icon }) => {
