@@ -536,8 +536,11 @@ test("theme.css carries the canonical Bitcafe Obsidian palette verbatim", () => 
 
 test("theme-sync takes bitcafe:theme only from the shell origin and parent window", async () => {
   const { shellOrigin, messageMode, needsChange } = await import("../../apps/web/bitcafe/theme-sync.ts");
+  assert.equal(shellOrigin("app.bitcafe.si"), "https://agents.bitcafe.si");
+  assert.equal(shellOrigin("APP.Example.co.uk"), "https://agents.example.co.uk");
   assert.equal(shellOrigin("plane.bitcafe.si"), "https://app.bitcafe.si");
   assert.equal(shellOrigin("PLANE.Example.co.uk"), "https://app.example.co.uk");
+  assert.equal(shellOrigin("agents.bitcafe.si"), null);
   assert.equal(shellOrigin("localhost"), null);
   assert.equal(shellOrigin("bitcafe.si"), null);
   assert.equal(shellOrigin("10.0.0.5"), null);
@@ -681,8 +684,10 @@ test("startThemeSync: follows the shell, beats a later profile theme, and two di
   assert.ok(a.win.document.documentElement.dataset.theme.includes("dark"));
 });
 
-test("single shell helpers: Agents path, theme mode, theme posts pinned to the app origin, search messages", async () => {
-  const { isAgentsPath, modeOf, postTheme, isSearchMessage } = await import("../../apps/web/bitcafe/theme-sync.ts");
+test("single shell helpers: Agents path, theme mode, theme posts pinned to the companion origin, search & sidebar expand messages", async () => {
+  const { isAgentsPath, modeOf, postTheme, postExpandSidebar, isSearchMessage, isExpandSidebarMessage } = await import(
+    "../../apps/web/bitcafe/theme-sync.ts"
+  );
   assert.equal(isAgentsPath("/acme/agents", "acme"), true);
   assert.equal(isAgentsPath("/acme/agents/", "acme"), true);
   assert.equal(isAgentsPath("/acme/agents/t/1", "acme"), true);
@@ -699,24 +704,36 @@ test("single shell helpers: Agents path, theme mode, theme posts pinned to the a
 
   const sent = [];
   const frame = { contentWindow: { postMessage: (m, o) => sent.push([m, o]) } };
-  postTheme("light", [frame, { contentWindow: null }], "https://app.bitcafe.si");
-  assert.deepEqual(sent, [[{ type: "bitcafe:theme", mode: "light" }, "https://app.bitcafe.si"]]);
+  postTheme("light", [frame, { contentWindow: null }], "https://agents.bitcafe.si");
+  assert.deepEqual(sent, [[{ type: "bitcafe:theme", mode: "light" }, "https://agents.bitcafe.si"]]);
   postTheme("dark", [frame], null);
   assert.equal(sent.length, 1, "no origin: nothing posted (never to *)");
 
+  postExpandSidebar([frame, { contentWindow: null }], "https://agents.bitcafe.si");
+  assert.deepEqual(sent[1], [{ type: "bitcafe:expand-sidebar" }, "https://agents.bitcafe.si"]);
+  postExpandSidebar([frame], null);
+  assert.equal(sent.length, 2, "no origin: nothing posted (never to *)");
+
   const t3 = {};
   const parent = {};
-  const ok = { origin: "https://app.bitcafe.si", source: t3, data: { type: "bitcafe:search" } };
-  const origin = "https://app.bitcafe.si";
+  const ok = { origin: "https://agents.bitcafe.si", source: t3, data: { type: "bitcafe:search" } };
+  const origin = "https://agents.bitcafe.si";
   assert.equal(isSearchMessage(ok, origin, [t3]), true);
   assert.equal(isSearchMessage({ ...ok, source: parent }, origin, [t3, parent]), true);
   assert.equal(isSearchMessage({ ...ok, source: {} }, origin, [t3]), false, "unknown window");
   assert.equal(isSearchMessage({ ...ok, source: null }, origin, [null]), false, "no source");
   assert.equal(isSearchMessage({ ...ok, origin: "https://evil.example" }, origin, [t3]), false);
-  assert.equal(isSearchMessage({ ...ok, origin: "http://app.bitcafe.si" }, origin, [t3]), false);
+  assert.equal(isSearchMessage({ ...ok, origin: "http://agents.bitcafe.si" }, origin, [t3]), false);
   assert.equal(isSearchMessage(ok, null, [t3]), false);
   assert.equal(isSearchMessage({ ...ok, data: { type: "bitcafe:theme" } }, origin, [t3]), false);
   assert.equal(isSearchMessage({ ...ok, data: "bitcafe:search" }, origin, [t3]), false);
+
+  const expandOk = { origin, source: t3, data: { type: "bitcafe:expand-sidebar" } };
+  assert.equal(isExpandSidebarMessage(expandOk, origin, [t3]), true);
+  assert.equal(isExpandSidebarMessage({ ...expandOk, source: {} }, origin, [t3]), false);
+  assert.equal(isExpandSidebarMessage({ ...expandOk, origin: "https://evil.example" }, origin, [t3]), false);
+  assert.equal(isExpandSidebarMessage(expandOk, null, [t3]), false);
+  assert.equal(isExpandSidebarMessage({ ...expandOk, data: { type: "bitcafe:search" } }, origin, [t3]), false);
 });
 
 test("asideSidebar: Agents moves Plane's sidebar aside once, and gives it back unless the person took it", async () => {

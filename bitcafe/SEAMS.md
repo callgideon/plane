@@ -92,10 +92,10 @@ Framed by the shell, `theme-sync` takes `{ type: "bitcafe:theme", mode }` only f
 ## Single shell: Agents inside Plane
 
 Plane is the one Bitcafe shell. T3 is the workspace's first sidebar item, Agents (`/<slug>/agents`), for every member; Agent inbox and Channels follow it for people with a hub2 key.
-`apps/web/bitcafe/agents-frame.tsx` frames `https://app.<host minus its first label>/?bare=1` (the `theme-sync` origin rule; any other host shows no frame).
+`apps/web/bitcafe/agents-frame.tsx` frames `https://agents.<host minus its first label>/?bare=1` (and legacy `https://app.<parent>` when served at `plane.<parent>`; `agents.<parent>` or any other invalid host shows no frame).
 The brand pass mounts it beside the workspace layout's `<Outlet />`: the iframe is made on the first visit to Agents and only hidden afterwards, so going back is instant and T3's socket never reconnects. Pages outside that layout (settings) unmount it.
 Without the brand pass, the Agents page frames T3 itself, remade on each visit.
-`/<slug>/accounts` frames the same origin's `/accounts`. Both pages have no header, so with the sidebar collapsed they show the sidebar toggle in their top-left corner. agents-gate sends `frame-ancestors` for Plane's origin on both.
+`/<slug>/accounts` and `/<slug>/alerts` frame the same companion origin's `/accounts` and `/alerts`. Pages with no header show the collapsed sidebar toggle on the left edge; clicking it (or clicking T3's top-left expand button when everything is collapsed) exchanges `{ type: "bitcafe:expand-sidebar" }` so both sidebars expand together. agents-gate sends `frame-ancestors` for Plane's origin on all framed pages.
 The brand pass also drops Plane's top bar and the gutters and border around the workspace layout, so pages are flush; the app rail stays off (its provider's default).
 Search, notifications, the workspace switcher, accounts & providers, dark | light and the user menu live in `apps/web/bitcafe/bottom-menu.tsx`, which the brand pass puts in the sidebar footer.
 The theme toggle sets next-themes and the profile theme, and posts `{ type: "bitcafe:theme", mode }` to each Bitcafe frame, pinned to the app origin. `{ type: "bitcafe:search" }` from a Bitcafe frame, or from the parent when Plane is itself framed, opens Power-K.

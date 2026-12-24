@@ -15,13 +15,21 @@ export type Mode = "light" | "dark";
 const THEME_KEY = "theme"; // next-themes' storageKey (its default; Plane does not change it)
 const SHELL_KEY = "bitcafe:shell-theme";
 
-/** The only origin we take theme messages from: app.<our host minus its first label>, over https. */
+/**
+ * The companion Bitcafe gate/T3 origin for this Plane host, over https:
+ * - app.<domain> (canonical) -> https://agents.<domain>
+ * - plane.<domain> (legacy transition) -> https://app.<domain>
+ * - agents.<domain> -> null (never self-frame)
+ * - any other <label>.<domain> -> https://agents.<domain>
+ */
 export function shellOrigin(hostname: string): string | null {
   const labels = hostname.toLowerCase().split(".");
   if (labels.length < 3 || labels.some((l) => !/^[a-z0-9-]+$/.test(l)) || !/[a-z]/.test(labels.at(-1) ?? "")) {
-    return null; // an IP address or a name too short to have a sibling app. host
+    return null; // an IP address or a name too short to have a sibling host
   }
-  return `https://app.${labels.slice(1).join(".")}`;
+  if (labels[0] === "agents") return null;
+  const companion = labels[0] === "plane" ? "app" : "agents";
+  return `https://${companion}.${labels.slice(1).join(".")}`;
 }
 
 /** The mode in a message, or null when the message is not for us. */
@@ -46,6 +54,18 @@ export function isSearchMessage(
     return false;
   const data = event.data as { type?: unknown } | null;
   return !!data && typeof data === "object" && data.type === "bitcafe:search";
+}
+
+/** Whether a mounted Bitcafe frame asks Plane to expand its sidebar too (when everything was collapsed). */
+export function isExpandSidebarMessage(
+  event: { origin: string; source: unknown; data: unknown },
+  expectedOrigin: string | null,
+  sources: unknown[]
+): boolean {
+  if (!expectedOrigin || event.origin !== expectedOrigin || !event.source || !sources.includes(event.source))
+    return false;
+  const data = event.data as { type?: unknown } | null;
+  return !!data && typeof data === "object" && data.type === "bitcafe:expand-sidebar";
 }
 
 /** Whether a path is the Agents page of the workspace, where the kept-mounted T3 frame shows. */
@@ -118,7 +138,7 @@ export function modeOf(theme: string | undefined): Mode {
   return (theme ?? "").includes("light") ? "light" : "dark";
 }
 
-/** Tells each Bitcafe frame (Agents, Accounts) the mode, pinned to the app origin so no other page can read it. */
+/** Tells each Bitcafe frame (Agents, Accounts) the mode, pinned to the companion origin so no other page can read it. */
 export function postTheme(
   mode: Mode,
   frames: Iterable<{ contentWindow: { postMessage(m: unknown, o: string): void } | null }>,
@@ -126,6 +146,15 @@ export function postTheme(
 ): void {
   if (!origin) return;
   for (const frame of frames) frame.contentWindow?.postMessage({ type: "bitcafe:theme", mode }, origin);
+}
+
+/** Asks each Bitcafe frame (Agents) to expand its own sidebar if collapsed, pinned to the companion origin. */
+export function postExpandSidebar(
+  frames: Iterable<{ contentWindow: { postMessage(m: unknown, o: string): void } | null }>,
+  origin: string | null
+): void {
+  if (!origin) return;
+  for (const frame of frames) frame.contentWindow?.postMessage({ type: "bitcafe:expand-sidebar" }, origin);
 }
 
 /** Whether the theme on <html> must change to follow the shell; contrast variants and a custom theme stay. */

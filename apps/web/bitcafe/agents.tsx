@@ -22,7 +22,7 @@ export default function AgentsPage() {
       {KEPT_MOUNTED ? null : origin ? (
         <BitcafeFrame src={`${origin}/?bare=1`} title="Agents" />
       ) : (
-        <Problem title="Agents is not available here" description="This page must be served at plane.<your domain>." />
+        <Problem title="Agents is not available here" description="This page must be served at app.<your domain>." />
       )}
     </>
   );
