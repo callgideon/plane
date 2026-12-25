@@ -846,12 +846,13 @@ test("appHeaderMode hides redundant section headers, keeps compact project actio
   assert.equal(appHeaderMode("/other/projects", "bitcafe"), "full");
 });
 
-test("single shell wiring: routes, Agents first in the sidebar, kept-mounted frame, bottom menu", () => {
+test("single shell wiring: routes, Agents then Dashboards first in the sidebar, kept-mounted frame, bottom menu", () => {
   const read = (rel) => fs.readFileSync(path.join(DEFAULT_REPO_ROOT, rel), "utf8");
   const routes = read("apps/web/app/routes/extended.ts");
   assert.match(routes, /route\(":workspaceSlug\/agents", "\.\.\/bitcafe\/agents\.tsx"\)/);
   assert.match(routes, /route\(":workspaceSlug\/accounts", "\.\.\/bitcafe\/accounts\.tsx"\)/);
   assert.match(routes, /route\(":workspaceSlug\/alerts", "\.\.\/bitcafe\/alerts\.tsx"\)/);
+  assert.match(routes, /route\(":workspaceSlug\/dashboards", "\.\.\/bitcafe\/dashboards\.tsx"\)/);
 
   // Agents above Home: the bitcafe items render before Plane's static items; Agents first and not hub-gated
   const menuItems = read("apps/web/components/workspace/sidebar/sidebar-menu-items.tsx");
@@ -860,7 +861,8 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
   assert.ok(itemsAt >= 0 && homeAt >= 0, "both present");
   assert.ok(itemsAt < homeAt, "BitcafeSidebarItems above Home");
   const sidebar = read("apps/web/bitcafe/sidebar.tsx");
-  assert.match(sidebar, /const items = data\?\.length \? \[AGENTS, \.\.\.HUB_ITEMS\] : \[AGENTS\];/);
+  assert.match(sidebar, /const items = data\?\.length \? \[AGENTS, DASHBOARDS, \.\.\.HUB_ITEMS\] : \[AGENTS, DASHBOARDS\];/);
+  assert.match(sidebar, /const DASHBOARDS = \{ path: "dashboards", label: "Dashboards"/);
   assert.match(sidebar, /const AGENTS = \{ path: "agents", label: "Agents"/);
 
   // the frame: made on the first Agents visit, then only hidden; T3 bare, from the derived app origin
@@ -873,6 +875,7 @@ test("single shell wiring: routes, Agents first in the sidebar, kept-mounted fra
   assert.doesNotMatch(frame, /postMessage\([^)]*"\*"/);
   assert.match(read("apps/web/bitcafe/accounts.tsx"), /<FramedAppPage title="Accounts" path="\/accounts" \/>/);
   assert.match(read("apps/web/bitcafe/alerts.tsx"), /<FramedAppPage title="Alerts" path="\/alerts" \/>/);
+  assert.match(read("apps/web/bitcafe/dashboards.tsx"), /<FramedAppPage title="Dashboards" path=\{dashboardsFramePath\(search\)\} \/>/);
   assert.match(frame, /src=\{`\$\{origin\}\$\{props\.path\}`\}/);
   // without the brand pass Agents frames T3 itself; both iframe pages carry the collapsed-sidebar toggle
   const agentsPage = read("apps/web/bitcafe/agents.tsx");

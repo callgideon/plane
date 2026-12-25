@@ -16,6 +16,7 @@ export const extendedRoutes: RouteConfigEntry[] = [
         route(":workspaceSlug/agents", "../bitcafe/agents.tsx"),
         route(":workspaceSlug/accounts", "../bitcafe/accounts.tsx"),
         route(":workspaceSlug/alerts", "../bitcafe/alerts.tsx"),
+        route(":workspaceSlug/dashboards", "../bitcafe/dashboards.tsx"),
       ]),
     ]),
   ]),

@@ -17,8 +17,8 @@ An upstream file changes only at a seam listed below, by at most its budget of l
 | `apps/api/plane/settings/common.py`                               | 2     | `bitcafe.sso.GateSignIn` in the middleware list, after Django's authentication; `bitcafe` in `INSTALLED_APPS` |
 | `apps/api/plane/urls.py`                                          | 1     | `bitcafe.urls` under `/api/v1/`                                                                               |
 | `apps/web/components/issues/issue-detail/sidebar.tsx`             | 2     | the hub2 link chips under the work item sidebar                                                               |
-| `apps/web/app/routes/extended.ts`                                 | 15    | Agent inbox, Channels, Agents, Accounts and Alerts (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`, `agents.tsx`, `accounts.tsx`, `alerts.tsx`) in the workspace layout |
-| `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems` above Home: Agents for every member; Agent inbox and Channels for people with a hub2 key |
+| `apps/web/app/routes/extended.ts`                                 | 16    | Agent inbox, Channels, Agents, Accounts, Alerts and Dashboards (`apps/web/bitcafe/inbox.tsx`, `channels.tsx`, `agents.tsx`, `accounts.tsx`, `alerts.tsx`, `dashboards.tsx`) in the workspace layout |
+| `apps/web/components/workspace/sidebar/sidebar-menu-items.tsx`    | 2     | `BitcafeSidebarItems` above Home: Agents and Dashboards for every member; Agent inbox and Channels for people with a hub2 key |
 | `apps/web/Dockerfile.web`                                         | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/web/build/client`              |
 | `apps/space/Dockerfile.space`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/space/build`                   |
 | `apps/admin/Dockerfile.admin`                                     | 2     | run `bitcafe/brand/apply.mjs` before `turbo prune`, then `--check` built `apps/admin/build/client`            |
