@@ -11,10 +11,18 @@ both headers. Without BITCAFE_GATE_SECRET this middleware does nothing.
 A GET or HEAD from the gate signs the person in (creating the Plane user on first visit, as a member of
 BITCAFE_WORKSPACE_SLUG's workspace). A session that names someone else is signed out on any method.
 Bots, agents, deactivated accounts and requests with no person are refused.
+
+With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (its format and the rules for
+a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
+every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
+of it. When the list cannot be used, only those who are workspace admins in Plane already get in.
 """
 
 import hmac
+import json
+import logging
 import os
+import re
 import uuid
 
 from django.contrib.auth import logout
@@ -24,12 +32,19 @@ from django.db import IntegrityError, transaction
 from django.http import HttpResponseForbidden
 
 from plane.authentication.utils.login import user_login
-from plane.db.models import Profile, User, Workspace, WorkspaceMember
+from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
+
+log = logging.getLogger("plane.api")
 
 GATE_HEADER = "HTTP_X_BITCAFE_GATE"
 EMAIL_HEADER = "HTTP_REMOTE_EMAIL"
 NAME_HEADER = "HTTP_REMOTE_NAME"
-MEMBER = 15
+ADMIN, MEMBER, GUEST = 20, 15, 5
+ROLES = {"admin": ADMIN, "member": MEMBER, "viewer": GUEST}
+OPEN = 2  # a project everyone in the workspace may see (ProjectNetwork.PUBLIC)
+ME = "/api/users/me/"  # the web app asks for it on every load
+EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 
@@ -49,6 +64,98 @@ def gate_email(request):
     return email if len(email) <= EMAIL_MAX else ""
 
 
+def _no_constant(word):
+    raise ValueError(f"{word} is not JSON")
+
+
+def read_people(text, workspace):
+    """{email: role} of a list; ValueError when any part of it is not right."""
+    data = json.loads(text, parse_constant=_no_constant)
+    if not isinstance(data, dict) or data.get("workspace") != workspace or not workspace:
+        raise ValueError(f"it is not the list of {workspace or 'any workspace: BITCAFE_PEOPLE_WORKSPACE is not set'}")
+    if not isinstance(data.get("people"), list):
+        raise ValueError("people is not a list")
+    roles, names = {}, set()
+    for p in data["people"]:
+        email, name, role = (p.get(k) if isinstance(p, dict) else None for k in ("email", "name", "role"))
+        if not isinstance(email, str) or len(email) > 254 or not EMAIL.fullmatch(email) or email in roles:
+            raise ValueError("an email is missing, wrong or there twice")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in names:
+            raise ValueError("a name is missing, wrong or there twice")
+        if not isinstance(role, str) or role not in ROLES:
+            raise ValueError("a role is not admin, member or viewer")
+        names.add(name)
+        roles[email] = ROLES[role]
+    if ADMIN not in roles.values():
+        raise ValueError("nobody is admin")
+    return roles
+
+
+_people = {"key": None, "roles": None}  # the list as last read, by this process
+
+
+def people(path):
+    """{email: role} of the list now, or None when it cannot be used."""
+    workspace = os.environ.get("BITCAFE_PEOPLE_WORKSPACE", "")
+    try:
+        s = os.stat(path)
+        key = (path, workspace, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    except OSError as e:
+        key = (path, workspace, e.errno)
+    if key != _people["key"]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                roles = read_people(f.read(), workspace)
+        except (OSError, ValueError) as e:  # ValueError: also not JSON, not UTF-8
+            log.error(
+                "bitcafe sign-in: %s not used, only Plane's workspace admins get in: %s",
+                path,
+                type(e).__name__ if isinstance(e, json.JSONDecodeError) else e,
+            )
+            roles = None
+        _people.update(key=key, roles=roles)
+    return _people["roles"]
+
+
+def the_workspace():
+    slug = os.environ.get("BITCAFE_WORKSPACE_SLUG", "")
+    return Workspace.objects.filter(slug=slug).first() if slug else None
+
+
+def listed_role(email):
+    """(may this person in, their role by the list; None: the list says nothing about roles)."""
+    path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
+    if not path:
+        return True, None
+    roles = people(path)
+    if roles is not None:
+        return email in roles, roles.get(email)
+    admins = WorkspaceMember.objects.filter(workspace=the_workspace(), role=ADMIN, is_active=True)
+    return admins.filter(member__email=email).exists(), None
+
+
+def settle(user, role, every_project):
+    """Give the person the list's role in the workspace; on a change, or when asked, in its open projects too."""
+    workspace = the_workspace()
+    if workspace is None:
+        return
+    where = {"workspace": workspace, "member": user}
+    changed = not WorkspaceMember.objects.filter(**where, role=role, is_active=True).exists()
+    if not changed and not every_project:
+        return
+    with transaction.atomic():
+        if changed:
+            _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
+            if not made:
+                WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
+            ProjectMember.objects.filter(**where).update(role=role, is_active=True)
+        projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
+        for project in projects.exclude(id__in=ProjectMember.objects.filter(**where).values("project_id")):
+            ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
+        if role == GUEST:  # else a guest sees only the work items they made
+            projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
+
+
 def may_sign_in(user):
     return user.is_active and not user.is_bot and not user.email.endswith("@" + AGENT_DOMAIN)
 
@@ -61,8 +168,7 @@ def _new_user(email, name):
     user.is_email_verified = True
     user.save()
     profile = Profile(user=user)
-    slug = os.environ.get("BITCAFE_WORKSPACE_SLUG", "")
-    workspace = Workspace.objects.filter(slug=slug).first() if slug else None
+    workspace = the_workspace()
     if workspace:
         WorkspaceMember.objects.create(workspace=workspace, member=user, role=MEMBER)
         onboard(profile, workspace)
@@ -103,8 +209,11 @@ class GateSignIn:
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
         if email is None or "instances" in request.path:
             return self.get_response(request)
+        allowed, role = listed_role(email) if email else (True, None)
         signed_in = request.user.is_authenticated
-        if signed_in and request.user.email == email and may_sign_in(request.user):
+        if allowed and signed_in and request.user.email == email and may_sign_in(request.user):
+            if role is not None:
+                settle(request.user, role, request.path == ME)
             return self.get_response(request)
         if signed_in:
             logout(request)
@@ -112,12 +221,16 @@ class GateSignIn:
             request.session.flush()
         if not email:
             return HttpResponseForbidden("bitcafe sign-in: no person on this request")
+        if not allowed:
+            return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
         page = request.method in ("GET", "HEAD")  # only a page load signs in
         user = person(email, request.META.get(NAME_HEADER, "")) if page else User.objects.filter(email=email).first()
         if not page and user is None:
             return self.get_response(request)  # goes on signed out; their first page load creates them
         if user is None or not may_sign_in(user):
             return HttpResponseForbidden("bitcafe sign-in: this account may not sign in")
+        if role is not None:
+            settle(user, role, True)
         if page:
             user_login(request, user, is_app=True)
         return self.get_response(request)

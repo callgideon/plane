@@ -1,0 +1,182 @@
+# Copyright (c) 2026-present Cambria Research and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The workspace's list of people (bitcafe/sso.py, BITCAFE_PEOPLE_FILE): who gets in, as what, and what they see."""
+
+import json
+
+import pytest
+from django.test import Client
+
+from bitcafe import sso
+from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
+from plane.db.models import Issue, Project, ProjectMember, State, User, WorkspaceMember
+
+OWN = {"email": "own@bitcafe.example", "name": "own", "role": "admin"}
+ANA = {"email": "ana@bitcafe.example", "name": "ana", "role": "member"}
+VIC = {"email": "vic@bitcafe.example", "name": "vic", "role": "viewer"}
+
+
+@pytest.fixture
+def listed(env, monkeypatch, tmp_path):  # noqa: F811
+    """put(...) writes the list; the workspace has an open, a secret and an archived project."""
+    path = tmp_path / "people.json"
+    monkeypatch.setenv("BITCAFE_PEOPLE_FILE", str(path))
+    monkeypatch.setenv("BITCAFE_PEOPLE_WORKSPACE", "ours")
+
+    def put(*people, text=None):
+        new = tmp_path / "new"
+        new.write_text(json.dumps({"workspace": "ours", "people": people}) if text is None else text)
+        new.replace(path)
+
+    put.path, put.workspace = path, env
+    for key, more in (("OPEN", {}), ("SECR", {"network": 0}), ("OLD", {"archived_at": "2026-01-01T00:00Z"})):
+        Project.objects.create(workspace=env, name=key, identifier=key, **{"network": 2, **more})
+    put(OWN, ANA, VIC)
+    return put
+
+
+def role(email):
+    return WorkspaceMember.objects.filter(member__email=email, is_active=True).values_list("role", flat=True).first()
+
+
+def projects(email):
+    rows = ProjectMember.objects.filter(member__email=email, is_active=True)
+    return dict(rows.values_list("project__identifier", "role"))
+
+
+@pytest.mark.django_db
+def test_each_role_lands_right_and_nobody_else_gets_in(listed):
+    for p, want in ((OWN, 20), (ANA, 15), (VIC, 5)):
+        assert me(Client(), **gate(email=p["email"])) == (200, p["email"])
+        assert (role(p["email"]), projects(p["email"])) == (want, {"OPEN": want})
+    c = Client()
+    assert me(c, **gate(email="else@bitcafe.example"))[0] == 403
+    assert not User.objects.filter(email="else@bitcafe.example").exists()
+    assert me(Client(), **gate(email=" ANA@Bitcafe.Example "))[0] == 200  # as the edge may write it
+
+
+@pytest.mark.django_db
+def test_a_viewer_reads_the_work_of_others_and_changes_nothing(listed, monkeypatch):
+    monkeypatch.setattr("celery.app.task.Task.delay", lambda *a, **kw: None)  # no broker here
+    project = Project.objects.get(identifier="OPEN")
+    state = State.objects.create(name="Todo", color="#000", project=project, group="unstarted", default=True)
+    issue = Issue.objects.create(name="Someone's work", project=project, workspace=listed.workspace, state=state)
+    url = f"/api/workspaces/{listed.workspace.slug}/projects/{project.id}/issues/{issue.id}/"
+    got = {}
+    for p in (ANA, VIC):
+        c = Client()
+        assert me(c, **gate(email=p["email"]))[0] == 200
+        read = c.get(url, **gate(email=p["email"]))
+        write = c.patch(url, {"name": f"by {p['name']}"}, content_type="application/json", **gate(email=p["email"]))
+        got[p["name"]] = (read.status_code, write.status_code)
+    assert got == {"ana": (200, 204), "vic": (200, 403)}, got
+    issue.refresh_from_db()
+    assert issue.name == "by ana"
+
+
+@pytest.mark.django_db
+def test_a_change_works_on_the_next_request_in_an_open_session(listed):
+    c = Client()
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    listed(OWN, {**ANA, "role": "viewer"})
+    assert c.get("/api/users/me/settings/", **gate(email=ANA["email"])).status_code == 200  # any request, not only ME
+    assert (role(ANA["email"]), projects(ANA["email"])) == (5, {"OPEN": 5})
+    listed(OWN, {**ANA, "role": "admin"})
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    assert (role(ANA["email"]), projects(ANA["email"])) == (20, {"OPEN": 20})
+    listed(OWN)  # taken off: refused at once, and the session is gone
+    assert (
+        c.post("/api/users/me/onboard/", {}, content_type="application/json", **gate(email=ANA["email"])).status_code
+        == 403
+    )
+    assert me(c)[0] == 401
+    listed(OWN, ANA)
+    assert me(c, **gate(email=ANA["email"]))[0] == 200 and role(ANA["email"]) == 15
+
+
+@pytest.mark.django_db
+def test_the_list_wins_over_a_role_set_in_plane_and_brings_back_a_removed_member(listed):
+    c = Client()
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    WorkspaceMember.objects.filter(member__email=ANA["email"]).update(role=20)
+    assert me(c, **gate(email=ANA["email"]))[0] == 200 and role(ANA["email"]) == 15
+    WorkspaceMember.objects.filter(member__email=ANA["email"]).update(is_active=False)
+    ProjectMember.objects.filter(member__email=ANA["email"]).update(is_active=False)
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    assert (role(ANA["email"]), projects(ANA["email"])) == (15, {"OPEN": 15})
+
+
+@pytest.mark.django_db
+def test_a_new_project_opens_on_the_next_load_and_choices_in_projects_stay(listed):
+    c = Client()
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    new = Project.objects.create(workspace=listed.workspace, name="NEW", identifier="NEW", network=2)
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    assert projects(VIC["email"]) == {"OPEN": 5, "NEW": 5}
+    new.refresh_from_db()
+    assert new.guest_view_all_features
+    assert not Project.objects.filter(identifier__in=["SECR", "OLD"], guest_view_all_features=True).exists()
+    a = Client()
+    assert me(a, **gate(email=ANA["email"]))[0] == 200
+    # a project they lead stays theirs, one they left stays left
+    ProjectMember.objects.filter(member__email=ANA["email"], project=new).update(role=20)
+    ProjectMember.objects.filter(member__email=ANA["email"], project__identifier="OPEN").update(is_active=False)
+    assert me(a, **gate(email=ANA["email"]))[0] == 200
+    assert projects(ANA["email"]) == {"NEW": 20}
+
+
+@pytest.mark.django_db
+def test_a_list_that_cannot_be_used_lets_only_planes_admins_in(listed, monkeypatch):
+    for p in (OWN, ANA, VIC):
+        assert me(Client(), **gate(email=p["email"]))[0] == 200
+    good = json.dumps({"workspace": "ours", "people": [OWN, VIC]})
+    bad = [
+        "",
+        "{",
+        "[]",
+        "{}",
+        '{"workspace": "ours"}',
+        '{"workspace": "ours", "people": {}}',
+        good[:-1] + ', "x": NaN}',
+    ]
+    bad.append(json.dumps({"people": [OWN, VIC]}))
+    bad.append(json.dumps({"workspace": "other", "people": [OWN, VIC]}))
+    wrong = [ANA, VIC], [OWN, VIC, None], [OWN, VIC, "ana"], [OWN, VIC, ANA, {**ANA, "name": "ana2"}], []
+    changes = [{"role": r} for r in ("owner", None, ["admin"], "Admin")]
+    changes += [{"name": n} for n in ("a b", "", None, "ana\n", "vic")]
+    changes += [
+        {"email": e}
+        for e in ("Ana@b.c", "ana", "ana@b", "ana@.", "a..b@c.d", "a@-b.c", "a@b.c\n", None, "a@" + "b" * 260 + ".c")
+    ]
+    bad += [
+        json.dumps({"workspace": "ours", "people": people})
+        for people in (*wrong, *([OWN, VIC, {**ANA, **c}] for c in changes))
+    ]
+    for text in [*bad, None]:
+        if text is None:
+            listed.path.unlink()
+        else:
+            listed(text=text)
+        got = [me(Client(), **gate(email=e))[0] for e in (OWN["email"], VIC["email"], "else@bitcafe.example")]
+        assert got == [200, 403, 403], text
+    listed(OWN, VIC)
+    assert me(Client(), **gate(email=VIC["email"]))[0] == 200
+    monkeypatch.delenv("BITCAFE_PEOPLE_WORKSPACE")  # a reader that does not know its own workspace takes no list
+    assert me(Client(), **gate(email=VIC["email"]))[0] == 403
+
+
+@pytest.mark.django_db
+def test_agents_and_bots_stay_out_even_when_listed(listed):
+    User.objects.create(email="bot@bitcafe.example", username="bot", is_bot=True)
+    agent = f"a@{sso.AGENT_DOMAIN}"
+    listed(OWN, {**ANA, "email": "bot@bitcafe.example"}, {**VIC, "email": agent})
+    assert [me(Client(), **gate(email=e))[0] for e in ("bot@bitcafe.example", agent)] == [403, 403]
+
+
+@pytest.mark.django_db
+def test_an_unchanged_person_costs_one_query_more(listed, django_assert_max_num_queries):
+    user = None
+    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
+    user = User.objects.get(email=ANA["email"])
+    with django_assert_max_num_queries(2):  # the workspace, the membership
+        sso.settle(user, 15, False)
