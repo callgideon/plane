@@ -170,15 +170,20 @@ def settle(user, role, every_project):
                 WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
             joined.update(role=role)  # a secret project they were taken out of stays shut
             joined.filter(project__in=projects).update(is_active=True)
-            profile = Profile.objects.filter(user=user, is_onboarded=False).first()
-            if profile:  # an account from before: its welcome pages would ask for a workspace
-                onboard(profile, workspace)
-                profile.save()
         # asked again under a lock: one may have become secret since
         for project in projects.filter(id__in=[p.id for p in todo]).select_for_update():
             ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
         if role == GUEST:
             projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
+
+
+def finish(user):
+    """An account from before the list: Plane's welcome pages would ask it to make or join a workspace."""
+    workspace = the_workspace()
+    profile = Profile.objects.filter(user=user, is_onboarded=False).first()
+    if workspace and profile:
+        onboard(profile, workspace)
+        profile.save()
 
 
 def may_sign_in(user):
@@ -225,11 +230,18 @@ def person(email, name=""):
     return user
 
 
+def is_live(request):
+    """The live editor asks here whether its person may read a page, and whether they may write to it."""
+    return request.path.endswith("/live-access/")
+
+
 def not_for(request, allowed, role):
     """The answer to somebody the list keeps out, or keeps from writing; None: go on."""
     if not allowed:
         return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
-    if role == GUEST and request.method not in ("GET", "HEAD", "OPTIONS") and not OWN.match(request.path):
+    writes = request.method not in ("GET", "HEAD", "OPTIONS")
+    mine = request.method != "DELETE" and OWN.match(request.path)  # not DELETE: that ends the account
+    if role == GUEST and (writes and not mine or is_live(request) and request.GET.get("action") == "edit"):
         return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
     return None
 
@@ -244,16 +256,13 @@ class GateSignIn:
         if "instances" in request.path:
             return self.get_response(request)
         if email is None:
-            user = request.user
-            return (user.is_authenticated and not_for(request, *listed_role(user.email))) or self.get_response(request)
+            if not request.user.is_authenticated:
+                return self.get_response(request)
+            return self.let_in(request, *listed_role(request.user.email))
         allowed, role = listed_role(email) if email else (True, None)
         signed_in = request.user.is_authenticated
         if allowed and signed_in and request.user.email == email and may_sign_in(request.user):
-            if no := not_for(request, allowed, role):
-                return no
-            if role is not None:
-                settle(request.user, role, request.path == ME)
-            return self.get_response(request)
+            return self.let_in(request, allowed, role)
         if signed_in:
             logout(request)
         elif request.session.get("_auth_user_id"):  # a session whose account Django no longer accepts (deactivated)
@@ -270,6 +279,19 @@ class GateSignIn:
             return HttpResponseForbidden("bitcafe sign-in: this account may not sign in")
         if role is not None:
             settle(user, role, True)
+            finish(user)
         if page:
             user_login(request, user, is_app=True)
         return self.get_response(request)
+
+    def let_in(self, request, allowed, role):
+        """Somebody with a session: as the list has it now."""
+        if no := not_for(request, allowed, role):
+            return no
+        if role is not None:
+            settle(request.user, role, request.path == ME)
+        response = self.get_response(request)
+        if role == GUEST and is_live(request) and response.status_code == 200:
+            # Plane lets a guest write to a page they own
+            return JsonResponse({**json.loads(response.content), "read_only": True})
+        return response

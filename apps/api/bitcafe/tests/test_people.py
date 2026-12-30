@@ -11,7 +11,18 @@ from django.test.utils import CaptureQueriesContext
 
 from bitcafe import sso
 from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
-from plane.db.models import Issue, IssueComment, Profile, Project, ProjectMember, State, User, WorkspaceMember
+from plane.db.models import (
+    Issue,
+    IssueComment,
+    Page,
+    Profile,
+    Project,
+    ProjectMember,
+    ProjectPage,
+    State,
+    User,
+    WorkspaceMember,
+)
 from plane.db.models.api import APIToken
 
 OWN = {"email": "own@bitcafe.example", "name": "own", "role": "admin"}
@@ -96,6 +107,7 @@ def test_a_viewer_reads_the_work_of_others_and_changes_nothing(listed, monkeypat
     r = a.post(*tries[0][1:], content_type="application/json", **gate(email=ANA["email"]))
     assert r.status_code == 201, "a member comments"
     assert c.patch(ME, {"first_name": "Vic"}, content_type="application/json", **vic).status_code == 200
+    assert c.delete(ME, **vic).status_code == 403 and User.objects.get(email=VIC["email"]).is_active
     r = c.patch(base + "user-properties/", {"display_filters": {}}, content_type="application/json", **vic)
     assert r.status_code < 300, r.status_code
 
@@ -136,17 +148,34 @@ def test_a_secret_project_somebody_was_taken_out_of_stays_shut(listed):
 
 
 @pytest.mark.django_db
-def test_the_list_holds_for_a_session_that_comes_without_the_gate(listed):
-    """As the live editor does: the session cookie alone. An agent's API key is no session and goes on."""
-    c = Client()
+def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed, monkeypatch):
+    """It asks and saves with the session cookie alone. An agent's API key is no session and goes on."""
+    monkeypatch.setattr("celery.app.task.Task.delay", lambda *a, **kw: None)  # no broker here
+    c, project = Client(), Project.objects.get(identifier="OPEN")
     assert me(c, **gate(email=ANA["email"]))[0] == 200
-    onboard = "/api/workspaces/x/projects/"
-    assert me(c)[0] == 200 and c.post(onboard, {}, content_type="application/json").status_code != 200
-    listed(OWN, {**ANA, "role": "viewer"})
-    r = c.post(onboard, {}, content_type="application/json")
-    assert me(c)[0] == 200 and r.status_code == 403 and "not change" in r.json()["error"]
+    ana = User.objects.get(email=ANA["email"])
+    page = Page.objects.create(name="mine", owned_by=ana, workspace=listed.workspace)
+    ProjectPage.objects.create(page=page, project=project, workspace=listed.workspace)
+    ws = f"/api/workspaces/{listed.workspace.slug}"
+
+    def live(action):
+        r = c.get(f"{ws}/pages/{page.id}/live-access/?action={action}")
+        return r.status_code, r.json().get("read_only") if r.status_code == 200 else None
+
+    def save(name):
+        body = {"name": name}
+        r = c.patch(f"{ws}/projects/{project.id}/pages/{page.id}/", body, content_type="application/json")
+        page.refresh_from_db()
+        return r.status_code, page.name
+
+    assert (live("view"), live("edit")) == ((200, False), (200, None)) and save("by a member") == (200, "by a member")
+    listed(OWN, {**ANA, "role": "viewer"})  # no request through the gate in between
+    assert (live("view"), live("edit")) == ((200, True), (403, None)) and save("by a viewer") == (403, "by a member")
+    assert role(ANA["email"]) == 5
+    assert me(c, **gate(email=ANA["email"]))[0] == 200 and live("view") == (200, True)
+    assert c.get(f"{ws}/pages/{listed.workspace.id}/live-access/?action=view").status_code == 404, "no such page"
     listed(OWN)
-    assert me(c)[0] == 403
+    assert live("view")[0] == 403 and save("by nobody") == (403, "by a member") and me(c)[0] == 403
     assert me(Client())[0] == 401, "nobody signed in: Plane's own answer"
     agent = User.objects.create(email=f"x@{sso.AGENT_DOMAIN}", username="x")
     WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
@@ -169,9 +198,12 @@ def test_a_project_that_becomes_secret_while_people_join_stays_shut(listed, monk
 
 
 @pytest.mark.django_db
-def test_an_older_account_does_not_get_stuck_in_the_welcome_pages(listed):
+@pytest.mark.parametrize("member_before", [False, True])
+def test_an_older_account_does_not_get_stuck_in_the_welcome_pages(listed, member_before):
     user = User.objects.create(email=VIC["email"], username="vic")
     Profile.objects.create(user=user)
+    if member_before:
+        WorkspaceMember.objects.create(workspace=listed.workspace, member=user, role=5)
     assert me(Client(), **gate(email=VIC["email"]))[0] == 200
     profile = Profile.objects.get(user=user)
     assert profile.is_onboarded and profile.last_workspace_id == listed.workspace.id
