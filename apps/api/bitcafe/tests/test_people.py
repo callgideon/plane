@@ -5,7 +5,7 @@
 import json
 
 import pytest
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
@@ -43,6 +43,7 @@ def listed(env, monkeypatch, tmp_path):  # noqa: F811
         new.replace(path)
 
     put.path, put.workspace = path, env
+    monkeypatch.setattr(sso, "_people", dict.fromkeys(sso._people))  # as a new process
     for key, more in (("OPEN", {}), ("SECR", {"network": 0}), ("OLD", {"archived_at": "2026-01-01T00:00Z"})):
         Project.objects.create(workspace=env, name=key, identifier=key, **{"network": 2, **more})
     put(OWN, ANA, VIC)
@@ -107,6 +108,7 @@ def test_a_viewer_reads_the_work_of_others_and_changes_nothing(listed, monkeypat
     r = a.post(*tries[0][1:], content_type="application/json", **gate(email=ANA["email"]))
     assert r.status_code == 201, "a member comments"
     assert c.patch(ME, {"first_name": "Vic"}, content_type="application/json", **vic).status_code == 200
+    assert c.delete(f"{ws}/users/notifications/{listed.workspace.id}/read/", **vic).status_code == 404, "their own"
     assert c.delete(ME, **vic).status_code == 403 and User.objects.get(email=VIC["email"]).is_active
     r = c.patch(base + "user-properties/", {"display_filters": {}}, content_type="application/json", **vic)
     assert r.status_code < 300, r.status_code
@@ -181,6 +183,72 @@ def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed,
     WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
     key = APIToken.objects.create(user=agent, workspace=listed.workspace, label="k", user_type=0)
     assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key.token).status_code == 200
+
+
+def key_of(user, workspace):
+    return APIToken.objects.create(user=user, workspace=workspace, label="k", user_type=0)
+
+
+@pytest.mark.django_db
+def test_a_new_list_is_applied_whole_also_to_people_who_do_not_come_by(listed):
+    people, keys = {}, {}
+    for p in (OWN, ANA, VIC):
+        assert me(Client(), **gate(email=p["email"]))[0] == 200
+    for name in ("own", "ana", "vic"):
+        people[name] = User.objects.get(email=f"{name}@bitcafe.example")
+        keys[name] = key_of(people[name], listed.workspace)
+    agent = User.objects.create(email=f"x@{sso.AGENT_DOMAIN}", username="x")
+    bot = User.objects.create(email="bot@bitcafe.example", username="bot", is_bot=True)
+    for u in (agent, bot):
+        WorkspaceMember.objects.create(workspace=listed.workspace, member=u, role=15)
+        keys[u.username] = key_of(u, listed.workspace)
+
+    def ask(name):
+        return Client().get("/api/v1/users/me/", HTTP_X_API_KEY=keys[name].token).status_code
+
+    assert [ask(n) for n in ("own", "ana", "x")] == [200] * 3
+    secret = ProjectMember.objects.create(project=Project.objects.get(identifier="SECR"), member=people["own"], role=20)
+    # the owner leaves, ana reads, vic writes; nobody of them comes by: the first request is an agent's
+    boss = {"email": "boss@bitcafe.example", "name": "boss", "role": "admin"}
+    listed(boss, {**ANA, "role": "viewer"}, {**VIC, "role": "member"})
+    assert ask("x") == 200
+    assert [role(p["email"]) for p in (OWN, ANA, VIC)] == [None, 5, 15]
+    assert [projects(p["email"]) for p in (OWN, ANA, VIC)] == [{}, {"OPEN": 5}, {"OPEN": 15}]
+    assert [ask(n) in (401, 403) for n in ("own", "ana")] == [True, True]
+    active = set(APIToken.objects.filter(is_active=True).values_list("user__username", flat=True))
+    assert active == {people["vic"].username, "x", "bot"}
+    assert WorkspaceMember.objects.filter(member__in=(agent, bot), role=15, is_active=True).count() == 2
+    # a list that cannot be read does not let the one who left back in
+    listed.path.unlink()
+    assert me(Client(), **gate(email=OWN["email"]))[0] == 403
+    # and back on the list they are there again; a secret project stays shut
+    listed(boss, OWN)
+    assert me(Client(), **gate(email=OWN["email"]))[0] == 200 and projects(OWN["email"]) == {"OPEN": 20}
+    secret.refresh_from_db()
+    assert not secret.is_active
+
+
+@pytest.mark.django_db
+def test_a_list_that_could_not_be_applied_is_tried_again(listed, monkeypatch):
+    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
+    listed(OWN)
+
+    def broken():
+        raise DatabaseError("gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(sso.transaction, "atomic", broken)
+        assert me(Client(), **gate(email=ANA["email"]))[0] == 403 and role(ANA["email"]) == 15
+    assert me(Client())[0] == 401 and role(ANA["email"]) is None
+
+
+@pytest.mark.django_db
+def test_an_older_account_with_an_open_session_is_finished_on_its_next_page_load(listed):
+    c = Client()
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    Profile.objects.filter(user__email=VIC["email"]).update(is_onboarded=False)
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    assert Profile.objects.get(user__email=VIC["email"]).is_onboarded
 
 
 @pytest.mark.django_db
@@ -315,7 +383,7 @@ def test_agents_and_bots_stay_out_even_when_listed(listed):
 
 
 @pytest.mark.django_db
-def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_three(listed, monkeypatch):
+def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_four(listed, monkeypatch):
     def queries(client, path):
         with CaptureQueriesContext(connection) as seen:
             assert client.get(path, **gate(email=VIC["email"])).status_code == 200
@@ -326,4 +394,4 @@ def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_three(listed,
         queries(c, path)
     with_list = queries(c, ME), queries(c, settings)
     monkeypatch.delenv("BITCAFE_PEOPLE_FILE")
-    assert with_list == (queries(c, ME) + 3, queries(c, settings) + 2)
+    assert with_list == (queries(c, ME) + 4, queries(c, settings) + 2)

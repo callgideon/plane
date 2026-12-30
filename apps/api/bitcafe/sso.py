@@ -17,8 +17,8 @@ a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane
 every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
 of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
 be used, only those who are workspace admins in Plane already get in. The list also holds for a person's session
-that comes without the gate: Plane's live editor asks and saves with the session cookie alone. API keys are not
-people and are not looked at here.
+that comes without the gate: Plane's live editor asks and saves with the session cookie alone. A new list is also
+applied whole, once: whoever is not on it leaves the workspace, and the API keys of people who left or only read end.
 """
 
 import hmac
@@ -31,12 +31,13 @@ import uuid
 from django.contrib.auth import logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import HttpResponseForbidden, JsonResponse
 
 from plane.authentication.utils.login import user_login
 from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
+from plane.db.models.api import APIToken
 
 log = logging.getLogger("plane.api")
 
@@ -54,6 +55,7 @@ OWN = re.compile(
 EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
+MEMBER_ROW = ("member_id", "member__email", "role")
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 
 
@@ -99,7 +101,7 @@ def read_people(text, workspace):
     return roles
 
 
-_people = {"key": None, "roles": None, "error": None}  # the list as last read, by this process
+_people = {"key": None, "roles": None, "error": None, "applied": None}  # the list as last read, by this process
 
 
 def people(path):
@@ -132,6 +134,39 @@ def _read(data, workspace):
 def the_workspace():
     slug = os.environ.get("BITCAFE_WORKSPACE_SLUG", "")
     return Workspace.objects.filter(slug=slug).first() if slug else None
+
+
+def apply_list():
+    """Once per new list and process: Plane's memberships follow it whole, also for people who never come by.
+    Whoever is not on it leaves, a changed role is changed, and nobody who may not write keeps an API key."""
+    path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
+    roles = people(path) if path else None
+    if roles is None or _people["applied"] == _people["key"]:
+        return
+    key, workspace = _people["key"], the_workspace()
+    if workspace is None:
+        return
+    try:
+        with transaction.atomic():
+            # one at a time: every process does this when the list changes
+            Workspace.objects.select_for_update().get(pk=workspace.pk)
+            here = WorkspaceMember.objects.filter(workspace=workspace, member__is_bot=False)
+            here = here.exclude(member__email__endswith="@" + AGENT_DOMAIN)
+            rows = [(m, roles.get((e or "").lower()), old) for m, e, old in here.values_list(*MEMBER_ROW)]
+            joined = ProjectMember.objects.filter(workspace=workspace)
+            gone = [m for m, role, _ in rows if role is None]
+            here.filter(member__in=gone).update(is_active=False)
+            joined.filter(member__in=gone).update(is_active=False)
+            for new in ROLES.values():
+                changed = [m for m, role, old in rows if role == new != old]
+                here.filter(member__in=changed).update(role=new)
+                joined.filter(member__in=changed).update(role=new)
+            keyless = gone + [m for m, role, _ in rows if role == GUEST]
+            APIToken.objects.filter(user__in=keyless, is_active=True).update(is_active=False)
+    except DatabaseError as e:  # the next request tries again
+        log.error("bitcafe sign-in: people list not applied to Plane's members: %s", type(e).__name__)
+        return
+    _people["applied"] = key
 
 
 def listed_role(email):
@@ -179,9 +214,9 @@ def settle(user, role, every_project):
 
 def finish(user):
     """An account from before the list: Plane's welcome pages would ask it to make or join a workspace."""
-    workspace = the_workspace()
     profile = Profile.objects.filter(user=user, is_onboarded=False).first()
-    if workspace and profile:
+    workspace = the_workspace() if profile else None
+    if workspace:
         onboard(profile, workspace)
         profile.save()
 
@@ -240,7 +275,7 @@ def not_for(request, allowed, role):
     if not allowed:
         return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
     writes = request.method not in ("GET", "HEAD", "OPTIONS")
-    mine = request.method != "DELETE" and OWN.match(request.path)  # not DELETE: that ends the account
+    mine = OWN.match(request.path) and (request.method != "DELETE" or "/users/notifications/" in request.path)
     if role == GUEST and (writes and not mine or is_live(request) and request.GET.get("action") == "edit"):
         return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
     return None
@@ -251,6 +286,7 @@ class GateSignIn:
         self.get_response = get_response
 
     def __call__(self, request):
+        apply_list()  # before anything: an API key alone comes this way too
         email = gate_email(request)
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
         if "instances" in request.path:
@@ -290,6 +326,8 @@ class GateSignIn:
             return no
         if role is not None:
             settle(request.user, role, request.path == ME)
+            if request.path == ME:
+                finish(request.user)
         response = self.get_response(request)
         if role == GUEST and is_live(request) and response.status_code == 200:
             # Plane lets a guest write to a page they own
