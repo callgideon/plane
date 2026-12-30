@@ -29,7 +29,8 @@ import os
 import re
 import uuid
 
-from django.contrib.auth import logout
+from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY, logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import DatabaseError, IntegrityError, transaction
@@ -39,6 +40,7 @@ from django.http import HttpResponseForbidden, JsonResponse
 from plane.authentication.utils.login import user_login
 from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
 from plane.db.models.api import APIToken
+from plane.db.models.session import SessionStore
 
 log = logging.getLogger("plane.api")
 
@@ -57,6 +59,7 @@ EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
+AGENT_SESSION = "bitcafe_agent"  # the mark on a session that agent_session gave out
 
 
 def gate_email(request):
@@ -260,6 +263,21 @@ def may_sign_in(user):
     return user.is_active and not user.is_bot and not user.email.endswith("@" + AGENT_DOMAIN)
 
 
+def agent_session(user):
+    """The key of a five-minute session for an agent, for Plane's live server, which takes no API key. The list is
+    about people, so a session with this mark goes on without the gate; no sign-in ever sets the mark."""
+    if not user.email.endswith("@" + AGENT_DOMAIN):
+        raise ValueError("only an agent gets one")
+    session = SessionStore()
+    session[SESSION_KEY] = str(user.pk)
+    session[BACKEND_SESSION_KEY] = settings.AUTHENTICATION_BACKENDS[0]
+    session[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    session[AGENT_SESSION] = True
+    session.set_expiry(300)
+    session.save()
+    return session.session_key
+
+
 def _new_user(email, name):
     first, _, last = name.strip().partition(" ")
     user = User(email=email, username=uuid.uuid4().hex, first_name=first[:255], last_name=last[:255])
@@ -329,8 +347,8 @@ class GateSignIn:
         if "instances" in request.path:
             return self.get_response(request)
         if email is None:
-            if not request.user.is_authenticated or not may_sign_in(request.user):
-                return self.get_response(request)  # nobody, or an agent's own session: the list is about people
+            if not request.user.is_authenticated or request.session.get(AGENT_SESSION):
+                return self.get_response(request)  # nobody, or an agent: the list is about people
             return self.let_in(request, *listed_role(request.user.email))
         allowed, role = listed_role(email) if email else (True, None)
         signed_in = request.user.is_authenticated

@@ -8,7 +8,11 @@
 	}
 
 	# the menu's "Source code": the running commit's source (AGPL section 13), named by whoever runs it
-	redir /source-code {$BITCAFE_SOURCE_URL:https://github.com/callgideon/plane} 302
+	map {env.BITCAFE_SOURCE_URL} {source_url} {
+		"" https://github.com/callgideon/plane
+		default {env.BITCAFE_SOURCE_URL}
+	}
+	redir /source-code {source_url} 302
 
 	redir /spaces /spaces/ permanent
 	reverse_proxy /spaces/* space:3000
