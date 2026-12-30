@@ -15,7 +15,8 @@ Bots, agents, deactivated accounts and requests with no person are refused.
 With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (its format and the rules for
 a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
 every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
-of it. When the list cannot be used, only those who are workspace admins in Plane already get in.
+of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
+be used, only those who are workspace admins in Plane already get in.
 """
 
 import hmac
@@ -29,7 +30,8 @@ from django.contrib.auth import logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.http import HttpResponseForbidden
+from django.db.models import Q
+from django.http import HttpResponseForbidden, JsonResponse
 
 from plane.authentication.utils.login import user_login
 from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
@@ -43,6 +45,10 @@ ADMIN, MEMBER, GUEST = 20, 15, 5
 ROLES = {"admin": ADMIN, "member": MEMBER, "viewer": GUEST}
 OPEN = 2  # a project everyone in the workspace may see (ProjectNetwork.PUBLIC)
 ME = "/api/users/me/"  # the web app asks for it on every load
+# what a viewer may change: their own profile, how they look at things, what they have read, and signing out
+OWN = re.compile(
+    r"/auth/|/api/users/me/(?!workspaces/)|/api/workspaces/(.+/user-properties/$|[^/]+/users/notifications/)"
+)
 EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
@@ -91,7 +97,7 @@ def read_people(text, workspace):
     return roles
 
 
-_people = {"key": None, "roles": None}  # the list as last read, by this process
+_people = {"key": None, "roles": None, "error": None}  # the list as last read, by this process
 
 
 def people(path):
@@ -100,21 +106,24 @@ def people(path):
     try:
         s = os.stat(path)
         key = (path, workspace, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-    except OSError as e:
-        key = (path, workspace, e.errno)
-    if key != _people["key"]:
-        try:
-            with open(path, encoding="utf-8") as f:
-                roles = read_people(f.read(), workspace)
-        except (OSError, ValueError) as e:  # ValueError: also not JSON, not UTF-8
-            log.error(
-                "bitcafe sign-in: %s not used, only Plane's workspace admins get in: %s",
-                path,
-                type(e).__name__ if isinstance(e, json.JSONDecodeError) else e,
-            )
-            roles = None
-        _people.update(key=key, roles=roles)
-    return _people["roles"]
+        if key != _people["key"]:
+            with open(path, "rb") as f:
+                _people.update(roles=_read(f.read(), workspace), key=key, error=None)
+        return _people["roles"]
+    except OSError as e:  # tried again on the next request; said once
+        if _people["error"] != e.errno:
+            log.error("bitcafe sign-in: people list not read (%s), only Plane's workspace admins get in", e.strerror)
+        _people.update(key=None, error=e.errno)
+        return None
+
+
+def _read(data, workspace):
+    try:
+        return read_people(data.decode(), workspace)
+    except ValueError as e:  # also not JSON, not UTF-8
+        why = "not JSON in UTF-8" if isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)) else e
+        log.error("bitcafe sign-in: people list not used (%s), only Plane's workspace admins get in", why)
+        return None
 
 
 def the_workspace():
@@ -143,16 +152,24 @@ def settle(user, role, every_project):
     changed = not WorkspaceMember.objects.filter(**where, role=role, is_active=True).exists()
     if not changed and not every_project:
         return
+    joined = ProjectMember.objects.filter(**where)
+    projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
+    todo = ~Q(id__in=joined.values("project_id"))
+    if role == GUEST:  # without this a guest sees only the work items they made
+        todo |= Q(guest_view_all_features=False)
+    todo = list(projects.filter(todo))
+    if not changed and not todo:
+        return
     with transaction.atomic():
         if changed:
             _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
             if not made:
                 WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
-            ProjectMember.objects.filter(**where).update(role=role, is_active=True)
-        projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
-        for project in projects.exclude(id__in=ProjectMember.objects.filter(**where).values("project_id")):
+            joined.update(role=role)  # a secret project they were taken out of stays shut
+            joined.filter(project__in=projects).update(is_active=True)
+        for project in todo:
             ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
-        if role == GUEST:  # else a guest sees only the work items they made
+        if role == GUEST:
             projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
 
 
@@ -210,6 +227,8 @@ class GateSignIn:
         if email is None or "instances" in request.path:
             return self.get_response(request)
         allowed, role = listed_role(email) if email else (True, None)
+        if role == GUEST and request.method not in ("GET", "HEAD", "OPTIONS") and not OWN.match(request.path):
+            return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
         signed_in = request.user.is_authenticated
         if allowed and signed_in and request.user.email == email and may_sign_in(request.user):
             if role is not None:

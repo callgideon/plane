@@ -5,11 +5,13 @@
 import json
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 
 from bitcafe import sso
 from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
-from plane.db.models import Issue, Project, ProjectMember, State, User, WorkspaceMember
+from plane.db.models import Issue, IssueComment, Project, ProjectMember, State, User, WorkspaceMember
 
 OWN = {"email": "own@bitcafe.example", "name": "own", "role": "admin"}
 ANA = {"email": "ana@bitcafe.example", "name": "ana", "role": "member"}
@@ -72,6 +74,29 @@ def test_a_viewer_reads_the_work_of_others_and_changes_nothing(listed, monkeypat
     assert got == {"ana": (200, 204), "vic": (200, 403)}, got
     issue.refresh_from_db()
     assert issue.name == "by ana"
+    # what Plane lets a guest write, a viewer may not, except their own settings
+    base, ws = url.rsplit("issues/", 1)[0], f"/api/workspaces/{listed.workspace.slug}"
+    tries = [
+        ("post", url + "comments/", {"comment_html": "<p>hi</p>"}),
+        ("post", url + "reactions/", {"reaction": "1"}),
+        ("post", base + "issues/", {"name": "new"}),
+        ("delete", url, {}),
+        ("post", f"{ME}workspaces/{listed.workspace.slug}/projects/invitations/", {"project_ids": []}),
+        ("post", ws + "/projects/", {"name": "p", "identifier": "P"}),
+        ("post", f"{ws}/projects/x/issues/?next=/api/users/me/", {}),
+    ]
+    vic = gate(email=VIC["email"])
+    for method, path, body in tries:
+        r = getattr(c, method)(path, body, content_type="application/json", **vic)
+        assert r.status_code == 403 and "not change" in r.json()["error"], path
+    assert not IssueComment.objects.exists() and Issue.objects.count() == 1
+    a = Client()
+    assert me(a, **gate(email=ANA["email"]))[0] == 200
+    r = a.post(*tries[0][1:], content_type="application/json", **gate(email=ANA["email"]))
+    assert r.status_code == 201, "a member comments"
+    assert c.patch(ME, {"first_name": "Vic"}, content_type="application/json", **vic).status_code == 200
+    r = c.patch(base + "user-properties/", {"display_filters": {}}, content_type="application/json", **vic)
+    assert r.status_code < 300, r.status_code
 
 
 @pytest.mark.django_db
@@ -95,6 +120,36 @@ def test_a_change_works_on_the_next_request_in_an_open_session(listed):
 
 
 @pytest.mark.django_db
+def test_a_secret_project_somebody_was_taken_out_of_stays_shut(listed):
+    c, secret = Client(), Project.objects.get(identifier="SECR")
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    row = ProjectMember.objects.create(project=secret, member=User.objects.get(email=ANA["email"]), role=15)
+    listed(OWN, {**ANA, "role": "viewer"})
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    assert projects(ANA["email"]) == {"OPEN": 5, "SECR": 5}, "one they are in follows their role"
+    ProjectMember.objects.filter(pk=row.pk).update(is_active=False)
+    for role_now, want in (("member", 15), ("viewer", 5), ("admin", 20)):
+        listed(OWN, {**ANA, "role": role_now})
+        assert me(c, **gate(email=ANA["email"]))[0] == 200
+        assert projects(ANA["email"]) == {"OPEN": want}
+
+
+@pytest.mark.django_db
+def test_a_read_that_fails_once_is_tried_again(listed, monkeypatch):
+    c = Client()
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    listed(OWN, VIC)  # a new file, so that it is read
+
+    def broken(*a, **kw):
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as m:
+        m.setattr(sso, "open", broken, raising=False)
+        assert me(Client(), **gate(email=VIC["email"]))[0] == 403
+    assert me(Client(), **gate(email=VIC["email"]))[0] == 200
+
+
+@pytest.mark.django_db
 def test_the_list_wins_over_a_role_set_in_plane_and_brings_back_a_removed_member(listed):
     c = Client()
     assert me(c, **gate(email=ANA["email"]))[0] == 200
@@ -113,6 +168,10 @@ def test_a_new_project_opens_on_the_next_load_and_choices_in_projects_stay(liste
     new = Project.objects.create(workspace=listed.workspace, name="NEW", identifier="NEW", network=2)
     assert me(c, **gate(email=VIC["email"]))[0] == 200
     assert projects(VIC["email"]) == {"OPEN": 5, "NEW": 5}
+    new.refresh_from_db()
+    assert new.guest_view_all_features
+    Project.objects.filter(pk=new.pk).update(guest_view_all_features=False)  # switched off by hand: on again
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
     new.refresh_from_db()
     assert new.guest_view_all_features
     assert not Project.objects.filter(identifier__in=["SECR", "OLD"], guest_view_all_features=True).exists()
@@ -171,12 +230,19 @@ def test_agents_and_bots_stay_out_even_when_listed(listed):
     agent = f"a@{sso.AGENT_DOMAIN}"
     listed(OWN, {**ANA, "email": "bot@bitcafe.example"}, {**VIC, "email": agent})
     assert [me(Client(), **gate(email=e))[0] for e in ("bot@bitcafe.example", agent)] == [403, 403]
+    assert not User.objects.filter(email=agent).exists()
 
 
 @pytest.mark.django_db
-def test_an_unchanged_person_costs_one_query_more(listed, django_assert_max_num_queries):
-    user = None
-    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
-    user = User.objects.get(email=ANA["email"])
-    with django_assert_max_num_queries(2):  # the workspace, the membership
-        sso.settle(user, 15, False)
+def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_three(listed, monkeypatch):
+    def queries(client, path):
+        with CaptureQueriesContext(connection) as seen:
+            assert client.get(path, **gate(email=VIC["email"])).status_code == 200
+        return len(seen)
+
+    c, settings = Client(), "/api/users/me/settings/"
+    for path in (ME, settings, ME, settings):  # warm
+        queries(c, path)
+    with_list = queries(c, ME), queries(c, settings)
+    monkeypatch.delenv("BITCAFE_PEOPLE_FILE")
+    assert with_list == (queries(c, ME) + 3, queries(c, settings) + 2)
