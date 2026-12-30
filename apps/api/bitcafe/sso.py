@@ -18,8 +18,8 @@ It is looked at on every request, and it wins over a role set by hand in Plane. 
 viewer reads all of it and changes nothing but their own settings (Plane itself lets a guest comment). When the
 list cannot be used, only those who are workspace admins in Plane already get in. The list also holds for a
 person's session that comes without the gate: Plane's live editor asks and saves with the session cookie alone.
-A new list is also applied whole, once: whoever is not on it leaves the workspace, and the API keys of people who
-left or only read end.
+It holds for a person's API key as for their session. A new list is also applied whole, once: whoever is not on it
+leaves the workspace.
 """
 
 import hmac
@@ -56,7 +56,6 @@ OWN = re.compile(
 EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
-MEMBER_ROW = ("member_id", "member__email", "role")
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 
 
@@ -137,37 +136,60 @@ def the_workspace():
     return Workspace.objects.filter(slug=slug).first() if slug else None
 
 
+def humans():
+    return User.objects.filter(is_bot=False).exclude(email__endswith="@" + AGENT_DOMAIN)
+
+
 def apply_list():
     """Once per new list and process: Plane's memberships follow it whole, also for people who never come by.
-    Whoever is not on it leaves, a changed role is changed, and nobody who may not write keeps an API key."""
+    Whoever is not on it leaves, and a changed role is changed."""
     path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
-    roles = people(path) if path else None
-    if roles is None or _people["applied"] == _people["key"]:
+    if not path or people(path) is None or _people["applied"] == _people["key"]:
         return
-    key, workspace = _people["key"], the_workspace()
+    workspace = the_workspace()
     if workspace is None:
         return
     try:
         with transaction.atomic():
-            # one at a time: every process does this when the list changes
             Workspace.objects.select_for_update().get(pk=workspace.pk)
-            here = WorkspaceMember.objects.filter(workspace=workspace, member__is_bot=False)
-            here = here.exclude(member__email__endswith="@" + AGENT_DOMAIN)
-            rows = [(m, roles.get((e or "").lower()), old) for m, e, old in here.values_list(*MEMBER_ROW)]
+            # read again now that nobody else writes: whoever comes last has the newest list
+            roles, key = people(path), _people["key"]
+            if roles is None:
+                return
+            here = WorkspaceMember.objects.filter(workspace=workspace)
             joined = ProjectMember.objects.filter(workspace=workspace)
-            gone = [m for m, role, _ in rows if role is None]
-            here.filter(member__in=gone).update(is_active=False)
-            joined.filter(member__in=gone).update(is_active=False)
+            among = Q(id__in=here.values("member_id")) | Q(id__in=joined.values("member_id"))
+            listed = [
+                (pk, roles.get((email or "").lower()))
+                for pk, email in humans().filter(among).values_list("id", "email")
+            ]
+            gone = [pk for pk, role in listed if role is None]
+            for rows in (here, joined):
+                rows.filter(member__in=gone, is_active=True).update(is_active=False)
             for new in ROLES.values():
-                changed = [m for m, role, old in rows if role == new != old]
-                here.filter(member__in=changed).update(role=new)
-                joined.filter(member__in=changed).update(role=new)
-            keyless = gone + [m for m, role, _ in rows if role == GUEST]
-            APIToken.objects.filter(user__in=keyless, is_active=True).update(is_active=False)
-    except DatabaseError as e:  # the next request tries again
+                changed = here.filter(member__in=[pk for pk, role in listed if role == new]).exclude(role=new)
+                changed = list(changed.values_list("member_id", flat=True))
+                for rows in (here, joined):
+                    rows.filter(member__in=changed).update(role=new)
+            if GUEST in roles.values():
+                open_projects(workspace).filter(guest_view_all_features=False).update(guest_view_all_features=True)
+    except DatabaseError as e:  # the next request tries again; who gets in does not depend on it
         log.error("bitcafe sign-in: people list not applied to Plane's members: %s", type(e).__name__)
         return
     _people["applied"] = key
+
+
+def key_owner(request):
+    """The email of the person whose API key this request carries; "" for no key, an agent's or a bot's."""
+    key = request.headers.get("X-Api-Key", "")
+    if not key or not os.environ.get("BITCAFE_PEOPLE_FILE", ""):
+        return ""
+    keys = APIToken.objects.filter(token=key, user__in=humans())
+    return (keys.values_list("user__email", flat=True).first() or "").lower()
+
+
+def open_projects(workspace):
+    return Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
 
 
 def listed_role(email):
@@ -192,23 +214,27 @@ def settle(user, role, every_project):
     if not changed and not every_project:
         return
     joined = ProjectMember.objects.filter(**where)
-    projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
-    todo = ~Q(id__in=joined.values("project_id"))
-    if role == GUEST:  # without this a guest sees only the work items they made
-        todo |= Q(guest_view_all_features=False)
-    todo = list(projects.filter(todo))
-    if not changed and not todo:
+    projects = open_projects(workspace)
+
+    def todo():
+        missing = ~Q(id__in=joined.values("project_id"))
+        if role == GUEST:  # without this a guest sees only the work items they made
+            missing |= Q(guest_view_all_features=False)
+        return projects.filter(missing)
+
+    if not changed and not todo().exists():
         return
     with transaction.atomic():
-        Workspace.objects.select_for_update().get(pk=workspace.pk)  # the same lock first as apply_list: no deadlock
-        if changed:
-            _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
-            if not made:
-                WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
+        Workspace.objects.select_for_update().get(pk=workspace.pk)  # the same lock first as apply_list
+        role = listed_role(user.email.lower())[1]  # the list may be a newer one by now
+        if role is None:
+            return
+        row, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
+        if made or row.role != role or not row.is_active:
+            WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
             joined.update(role=role)  # a secret project they were taken out of stays shut
             joined.filter(project__in=projects).update(is_active=True)
-        # asked again under a lock: one may have become secret since
-        for project in projects.filter(id__in=[p.id for p in todo]).select_for_update():
+        for project in todo().select_for_update():
             ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
         if role == GUEST:
             projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
@@ -288,7 +314,9 @@ class GateSignIn:
         self.get_response = get_response
 
     def __call__(self, request):
-        apply_list()  # before anything: an API key alone comes this way too
+        apply_list()
+        if (owner := key_owner(request)) and (no := not_for(request, *listed_role(owner))):
+            return no
         email = gate_email(request)
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
         if "instances" in request.path:
