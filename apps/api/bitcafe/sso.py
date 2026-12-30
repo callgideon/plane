@@ -11,25 +11,48 @@ both headers. Without BITCAFE_GATE_SECRET this middleware does nothing.
 A GET or HEAD from the gate signs the person in (creating the Plane user on first visit, as a member of
 BITCAFE_WORKSPACE_SLUG's workspace). A session that names someone else is signed out on any method.
 Bots, agents, deactivated accounts and requests with no person are refused.
+
+With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (its format and the rules for
+a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
+every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
+of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
+be used, only those who are workspace admins in Plane already get in. The list also holds for a person's session
+that comes without the gate: Plane's live editor asks and saves with the session cookie alone. API keys are not
+people and are not looked at here.
 """
 
 import hmac
+import json
+import logging
 import os
+import re
 import uuid
 
 from django.contrib.auth import logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.http import HttpResponseForbidden
+from django.db.models import Q
+from django.http import HttpResponseForbidden, JsonResponse
 
 from plane.authentication.utils.login import user_login
-from plane.db.models import Profile, User, Workspace, WorkspaceMember
+from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
+
+log = logging.getLogger("plane.api")
 
 GATE_HEADER = "HTTP_X_BITCAFE_GATE"
 EMAIL_HEADER = "HTTP_REMOTE_EMAIL"
 NAME_HEADER = "HTTP_REMOTE_NAME"
-MEMBER = 15
+ADMIN, MEMBER, GUEST = 20, 15, 5
+ROLES = {"admin": ADMIN, "member": MEMBER, "viewer": GUEST}
+OPEN = 2  # a project everyone in the workspace may see (ProjectNetwork.PUBLIC)
+ME = "/api/users/me/"  # the web app asks for it on every load
+# what a viewer may change: their own profile, how they look at things, what they have read, and signing out
+OWN = re.compile(
+    r"/auth/|/api/users/me/(?!workspaces/)|/api/workspaces/(.+/user-properties/$|[^/]+/users/notifications/)"
+)
+EMAIL = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 
@@ -49,6 +72,120 @@ def gate_email(request):
     return email if len(email) <= EMAIL_MAX else ""
 
 
+def _no_constant(word):
+    raise ValueError(f"{word} is not JSON")
+
+
+def read_people(text, workspace):
+    """{email: role} of a list; ValueError when any part of it is not right."""
+    data = json.loads(text, parse_constant=_no_constant)
+    if not isinstance(data, dict) or data.get("workspace") != workspace or not workspace:
+        raise ValueError(f"it is not the list of {workspace or 'any workspace: BITCAFE_PEOPLE_WORKSPACE is not set'}")
+    if not isinstance(data.get("people"), list):
+        raise ValueError("people is not a list")
+    roles, names = {}, set()
+    for p in data["people"]:
+        email, name, role = (p.get(k) if isinstance(p, dict) else None for k in ("email", "name", "role"))
+        if not isinstance(email, str) or len(email) > 254 or not EMAIL.fullmatch(email) or email in roles:
+            raise ValueError("an email is missing, wrong or there twice")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in names:
+            raise ValueError("a name is missing, wrong or there twice")
+        if not isinstance(role, str) or role not in ROLES:
+            raise ValueError("a role is not admin, member or viewer")
+        names.add(name)
+        roles[email] = ROLES[role]
+    if ADMIN not in roles.values():
+        raise ValueError("nobody is admin")
+    return roles
+
+
+_people = {"key": None, "roles": None, "error": None}  # the list as last read, by this process
+
+
+def people(path):
+    """{email: role} of the list now, or None when it cannot be used."""
+    workspace = os.environ.get("BITCAFE_PEOPLE_WORKSPACE", "")
+    try:
+        s = os.stat(path)
+        key = (path, workspace, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if key != _people["key"]:
+            with open(path, "rb") as f:
+                _people.update(roles=_read(f.read(), workspace), key=key, error=None)
+        return _people["roles"]
+    except OSError as e:  # tried again on the next request; said once
+        if _people["error"] != e.errno:
+            log.error("bitcafe sign-in: people list not read (%s), only Plane's workspace admins get in", e.strerror)
+        _people.update(key=None, error=e.errno)
+        return None
+
+
+def _read(data, workspace):
+    try:
+        return read_people(data.decode(), workspace)
+    except (ValueError, RecursionError) as e:
+        odd = (json.JSONDecodeError, UnicodeDecodeError, RecursionError)
+        why = "not JSON in UTF-8" if isinstance(e, odd) else e
+        log.error("bitcafe sign-in: people list not used (%s), only Plane's workspace admins get in", why)
+        return None
+
+
+def the_workspace():
+    slug = os.environ.get("BITCAFE_WORKSPACE_SLUG", "")
+    return Workspace.objects.filter(slug=slug).first() if slug else None
+
+
+def listed_role(email):
+    """(may this person in, their role by the list; None: the list says nothing about roles)."""
+    path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
+    if not path:
+        return True, None
+    roles = people(path)
+    if roles is not None:
+        return email in roles, roles.get(email)
+    admins = WorkspaceMember.objects.filter(workspace=the_workspace(), role=ADMIN, is_active=True)
+    return admins.filter(member__email=email).exists(), None
+
+
+def settle(user, role, every_project):
+    """Give the person the list's role in the workspace; on a change, or when asked, in its open projects too."""
+    workspace = the_workspace()
+    if workspace is None:
+        return
+    where = {"workspace": workspace, "member": user}
+    changed = not WorkspaceMember.objects.filter(**where, role=role, is_active=True).exists()
+    if not changed and not every_project:
+        return
+    joined = ProjectMember.objects.filter(**where)
+    projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
+    todo = ~Q(id__in=joined.values("project_id"))
+    if role == GUEST:  # without this a guest sees only the work items they made
+        todo |= Q(guest_view_all_features=False)
+    todo = list(projects.filter(todo))
+    if not changed and not todo:
+        return
+    with transaction.atomic():
+        if changed:
+            _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
+            if not made:
+                WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
+            joined.update(role=role)  # a secret project they were taken out of stays shut
+            joined.filter(project__in=projects).update(is_active=True)
+        # asked again under a lock: one may have become secret since
+        for project in projects.filter(id__in=[p.id for p in todo]).select_for_update():
+            ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
+        if role == GUEST:
+            projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
+
+
+def finish(user):
+    """An account from before the list: Plane's welcome pages would ask it to make or join a workspace."""
+    workspace = the_workspace()
+    profile = Profile.objects.filter(user=user, is_onboarded=False).first()
+    if workspace and profile:
+        onboard(profile, workspace)
+        profile.save()
+
+
 def may_sign_in(user):
     return user.is_active and not user.is_bot and not user.email.endswith("@" + AGENT_DOMAIN)
 
@@ -61,8 +198,7 @@ def _new_user(email, name):
     user.is_email_verified = True
     user.save()
     profile = Profile(user=user)
-    slug = os.environ.get("BITCAFE_WORKSPACE_SLUG", "")
-    workspace = Workspace.objects.filter(slug=slug).first() if slug else None
+    workspace = the_workspace()
     if workspace:
         WorkspaceMember.objects.create(workspace=workspace, member=user, role=MEMBER)
         onboard(profile, workspace)
@@ -94,6 +230,22 @@ def person(email, name=""):
     return user
 
 
+def is_live(request):
+    """The live editor asks here whether its person may read a page, and whether they may write to it."""
+    return request.path.endswith("/live-access/")
+
+
+def not_for(request, allowed, role):
+    """The answer to somebody the list keeps out, or keeps from writing; None: go on."""
+    if not allowed:
+        return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
+    writes = request.method not in ("GET", "HEAD", "OPTIONS")
+    mine = request.method != "DELETE" and OWN.match(request.path)  # not DELETE: that ends the account
+    if role == GUEST and (writes and not mine or is_live(request) and request.GET.get("action") == "edit"):
+        return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
+    return None
+
+
 class GateSignIn:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -101,23 +253,45 @@ class GateSignIn:
     def __call__(self, request):
         email = gate_email(request)
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
-        if email is None or "instances" in request.path:
+        if "instances" in request.path:
             return self.get_response(request)
+        if email is None:
+            if not request.user.is_authenticated:
+                return self.get_response(request)
+            return self.let_in(request, *listed_role(request.user.email))
+        allowed, role = listed_role(email) if email else (True, None)
         signed_in = request.user.is_authenticated
-        if signed_in and request.user.email == email and may_sign_in(request.user):
-            return self.get_response(request)
+        if allowed and signed_in and request.user.email == email and may_sign_in(request.user):
+            return self.let_in(request, allowed, role)
         if signed_in:
             logout(request)
         elif request.session.get("_auth_user_id"):  # a session whose account Django no longer accepts (deactivated)
             request.session.flush()
         if not email:
             return HttpResponseForbidden("bitcafe sign-in: no person on this request")
+        if no := not_for(request, allowed, role):
+            return no
         page = request.method in ("GET", "HEAD")  # only a page load signs in
         user = person(email, request.META.get(NAME_HEADER, "")) if page else User.objects.filter(email=email).first()
         if not page and user is None:
             return self.get_response(request)  # goes on signed out; their first page load creates them
         if user is None or not may_sign_in(user):
             return HttpResponseForbidden("bitcafe sign-in: this account may not sign in")
+        if role is not None:
+            settle(user, role, True)
+            finish(user)
         if page:
             user_login(request, user, is_app=True)
         return self.get_response(request)
+
+    def let_in(self, request, allowed, role):
+        """Somebody with a session: as the list has it now."""
+        if no := not_for(request, allowed, role):
+            return no
+        if role is not None:
+            settle(request.user, role, request.path == ME)
+        response = self.get_response(request)
+        if role == GUEST and is_live(request) and response.status_code == 200:
+            # Plane lets a guest write to a page they own
+            return JsonResponse({**json.loads(response.content), "read_only": True})
+        return response
