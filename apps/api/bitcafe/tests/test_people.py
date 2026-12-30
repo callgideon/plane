@@ -3,6 +3,7 @@
 """The workspace's list of people (bitcafe/sso.py, BITCAFE_PEOPLE_FILE): who gets in, as what, and what they see."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from django.db import DatabaseError, connection
@@ -226,6 +227,29 @@ def test_a_new_list_is_applied_whole_also_to_people_who_do_not_come_by(listed):
     assert me(Client(), **gate(email=OWN["email"]))[0] == 200 and projects(OWN["email"]) == {"OPEN": 20}
     secret.refresh_from_db()
     assert not secret.is_active
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_list_and_first_visits_at_the_same_time_do_not_block_each_other(listed):
+    """Everybody gets in and ends up right. It did not bring back the rare deadlock settle's lock is there for."""
+    for i in range(12):
+        Project.objects.create(workspace=listed.workspace, name=f"P{i}", identifier=f"P{i}", network=2)
+    crowd = [{"email": f"p{i}@bitcafe.example", "name": f"p{i}"} for i in range(24)]
+
+    def visit(p):
+        try:
+            sso._people.update(applied=None)  # as another process would: the whole list again
+            return me(Client(), **gate(email=p["email"]))[0]
+        finally:
+            connection.close()
+
+    for turn in range(3):  # the first time everybody is new; then every role changes
+        roles = {p["email"]: ("viewer", "member", "admin")[(i + turn) % 3] for i, p in enumerate(crowd)}
+        Project.objects.update(guest_view_all_features=False)
+        listed(OWN, *({**p, "role": roles[p["email"]]} for p in crowd))
+        with ThreadPoolExecutor(24) as pool:
+            assert set(pool.map(visit, crowd)) == {200}
+        assert {p["email"]: role(p["email"]) for p in crowd} == {e: sso.ROLES[r] for e, r in roles.items()}
 
 
 @pytest.mark.django_db

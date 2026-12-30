@@ -12,13 +12,14 @@ A GET or HEAD from the gate signs the person in (creating the Plane user on firs
 BITCAFE_WORKSPACE_SLUG's workspace). A session that names someone else is signed out on any method.
 Bots, agents, deactivated accounts and requests with no person are refused.
 
-With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (its format and the rules for
-a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
-every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
-of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
-be used, only those who are workspace admins in Plane already get in. The list also holds for a person's session
-that comes without the gate: Plane's live editor asks and saves with the session cookie alone. A new list is also
-applied whole, once: whoever is not on it leaves the workspace, and the API keys of people who left or only read end.
+With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what: admin, member or viewer, Plane's
+guest. It is {"workspace": W, "people": [{"email", "name", "role"}]}, taken whole or not at all (read_people).
+It is looked at on every request, and it wins over a role set by hand in Plane. People join every open project; a
+viewer reads all of it and changes nothing but their own settings (Plane itself lets a guest comment). When the
+list cannot be used, only those who are workspace admins in Plane already get in. The list also holds for a
+person's session that comes without the gate: Plane's live editor asks and saves with the session cookie alone.
+A new list is also applied whole, once: whoever is not on it leaves the workspace, and the API keys of people who
+left or only read end.
 """
 
 import hmac
@@ -199,6 +200,7 @@ def settle(user, role, every_project):
     if not changed and not todo:
         return
     with transaction.atomic():
+        Workspace.objects.select_for_update().get(pk=workspace.pk)  # the same lock first as apply_list: no deadlock
         if changed:
             _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
             if not made:
