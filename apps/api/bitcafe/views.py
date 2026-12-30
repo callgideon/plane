@@ -18,7 +18,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from bitcafe import hub
-from bitcafe.models import IssueHubLink
+from bitcafe.models import Change, IssueHubLink
+from bitcafe.sso import is_agent
 from plane.authentication.session import BaseSessionAuthentication
 from plane.api.middleware.api_authentication import APIKeyAuthentication
 from plane.api.rate_limit import ApiKeyRateThrottle
@@ -162,6 +163,10 @@ class Pages(Base):
         return Response([page_json(p) for p in pages(request, slug, project_id).order_by("-updated_at")])
 
     def post(self, request, slug, project_id):
+        return Response(page_json(self.make(request, project_id), body=True), status=201)
+
+    @staticmethod
+    def make(request, project_id):
         html = request.data.get("description_html", "<p></p>")
         serializer = PageSerializer(
             data={"name": request.data.get("name", ""), "access": request.data.get("access", 0)},
@@ -174,15 +179,27 @@ class Pages(Base):
             },
         )
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():  # the page and its project row together, or neither
+        with transaction.atomic():  # the page, its project row and the log's, or none of them
             page = serializer.save()
+            if is_agent(request.user):
+                Change.objects.create(
+                    actor=request.user,
+                    run=Change.run_of(request.user, request.data),
+                    why=str(request.data.get("why") or ""),
+                    kind=Change.PAGE,
+                    entity=page.id,
+                    project=project_id,
+                    field=Change.TEXT,
+                    verb="new",
+                    after=page.description_html,
+                )
         try:  # mentions and versions; losing them beats a 500 that invites a retry and a duplicate page
             page_transaction.delay(
                 new_description_html=page.description_html, old_description_html=None, page_id=str(page.id)
             )
         except Exception as e:  # noqa: BLE001
             log_exception(e)
-        return Response(page_json(page, body=True), status=201)
+        return page
 
 
 class PageDetail(Base):

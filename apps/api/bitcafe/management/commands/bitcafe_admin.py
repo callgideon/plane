@@ -12,8 +12,13 @@ agent <slug> <login> [--project KEY]... an agent's Plane user (<login>@agents.bi
                                         An agent with a key already is refused unless --rotate, which adds the new
                                         key beside the old one; once the new key is in place, --retire-old ends
                                         every older key. A key whose stdout write fails is never committed.
+claim <slug> [<page>:<hash>]...         for pages from before agents' changes were logged (bitcafe/changes.py): without
+                                        pages, lists every page with the hash of its text, who made it and who saved
+                                        it last; with them, says that agents wrote all of a page's text, which
+                                        somebody has read, at that hash. Another hash: nothing is written at all.
 """
 
+import hashlib
 import io
 import os
 import re
@@ -27,12 +32,15 @@ from django.core.validators import validate_email
 from django.db import connection, transaction
 from django.utils import timezone
 
+from bitcafe.models import Change
 from bitcafe.sso import AGENT_DOMAIN, onboard, person
 from plane.db.models import (
+    Page,
     Profile,
     Project,
     ProjectIdentifier,
     ProjectMember,
+    ProjectPage,
     State,
     User,
     Workspace,
@@ -135,6 +143,10 @@ def deliver(stream, text):
         data = data[n:]
 
 
+def text_hash(page):
+    return hashlib.sha256(page.description_html.encode()).hexdigest()[:12]
+
+
 class Command(BaseCommand):
     help = __doc__
 
@@ -155,6 +167,9 @@ class Command(BaseCommand):
         a.add_argument("--token", action="store_true")
         a.add_argument("--rotate", action="store_true")
         a.add_argument("--retire-old", action="store_true")
+        c = sub.add_parser("claim")
+        c.add_argument("slug")
+        c.add_argument("pages", nargs="*", metavar="page:hash")
 
     def handle(self, *args, cmd, **o):
         with transaction.atomic():
@@ -164,6 +179,7 @@ class Command(BaseCommand):
         "workspace": ("slug", "name", "owner_email"),
         "project": ("slug", "key", "name"),
         "agent": ("slug", "login", "project", "token", "rotate", "retire_old"),
+        "claim": ("slug", "pages"),
     }
 
     def workspace(self, slug, name, owner_email):
@@ -249,6 +265,27 @@ class Command(BaseCommand):
             deliver(getattr(self.stdout, "_out", self.stdout), key.token + "\n")  # raises: the key rolls back
             if rotate:
                 self.stderr.write(f"once the new key is in place: agent {slug} {login} --retire-old")
+
+    def claim(self, slug, pages):
+        here = Page.objects.filter(workspace=self.ws(slug))
+        for page in () if pages else here.select_related("owned_by", "updated_by").order_by("name"):
+            who = [u.email if u else "-" for u in (page.owned_by, page.updated_by)]
+            logged = "in the log" if Change.objects.filter(entity=page.id).exists() else ""
+            self.stdout.write("  ".join([f"{page.id}:{text_hash(page)}", *who, page.name, logged]).rstrip())
+        for name in pages:
+            pk, _, seen = name.partition(":")
+            try:
+                page = here.select_for_update().get(pk=pk)
+            except (Page.DoesNotExist, ValidationError):
+                raise CommandError(f"no page {pk}: nothing written") from None
+            place = ProjectPage.objects.filter(page=page).order_by("created_at").first()
+            if text_hash(page) != seen or place is None or Change.objects.filter(entity=page.id).exists():
+                raise CommandError(f"{pk} ({page.name}) has another text by now, or is in the log: nothing written")
+            text = page.description_html
+            what = {"kind": Change.PAGE, "field": Change.TEXT, "verb": "claim", "before": text, "after": text}
+            why = "written by agents before the log began; read and claimed by hand"
+            Change.objects.create(run="claim", why=why, entity=page.id, project=place.project_id, **what)
+            self.stderr.write(f"agents': {page.name}")
 
     def ws(self, slug):
         ws = Workspace.objects.filter(slug=slug).first()

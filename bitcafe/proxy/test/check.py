@@ -40,6 +40,10 @@ for path in ("/god-mode/", "/god-mode", "/api/instances/admins/sign-in/"):
     assert call(gate, path)[0] == 404, path
 assert call(gate, "/api/instances/")[0] == 200
 
+# The agents' door to pages and work items: on the main listener only.
+assert call(main, "/keep/w", {"X-Api-Key": "k"}, "POST")[2]["port"] == 3100
+assert call(gate, "/keep/w", {"X-Api-Key": "k"}, "POST")[2]["port"] == 3000
+
 # Source code: both listeners send to SOURCE_URL.
 class Stay(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):

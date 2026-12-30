@@ -1,4 +1,4 @@
-# Stand-in for every Plane upstream (api, web, space, admin, live): answers with the request's headers as
+# Stand-in for every Plane upstream (api, web, space, admin, live, pages): answers with the request's headers as
 # JSON and sends X-Frame-Options DENY the way Plane's web image does.
 import json
 import threading
@@ -19,5 +19,6 @@ class Echo(BaseHTTPRequestHandler):
     do_GET = do_POST = answer
 
 
-threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 8000), Echo).serve_forever, daemon=True).start()
+for port in (8000, 3100):
+    threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", port), Echo).serve_forever, daemon=True).start()
 ThreadingHTTPServer(("0.0.0.0", 3000), Echo).serve_forever()
