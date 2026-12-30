@@ -3,12 +3,16 @@
 """The workspace's list of people (bitcafe/sso.py, BITCAFE_PEOPLE_FILE): who gets in, as what, and what they see."""
 
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
+from django.conf import settings
 from django.db import DatabaseError, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from bitcafe import sso
 from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
@@ -195,6 +199,67 @@ def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed,
     WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
     key = APIToken.objects.create(user=agent, workspace=listed.workspace, label="k", user_type=0)
     assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key.token).status_code == 200
+    # the session we give an agent for the live editor is no person's either; through the gate it stays shut
+    ProjectMember.objects.create(workspace=listed.workspace, project=project, member=agent, role=15)
+    c = Client()
+    c.cookies[settings.SESSION_COOKIE_NAME] = sso.agent_session(agent)
+    assert (live("view"), live("edit")) == ((200, False), (200, None)) and save("by an agent") == (200, "by an agent")
+    assert me(c, **gate(email=agent.email))[0] == 403 and live("view")[0] == 401, "and that signs it out"
+    c.force_login(agent)
+    assert me(c)[0] == 403, "only a session that we gave out"
+
+
+def test_an_agents_session_is_for_the_live_editor_only_and_ends(listed, monkeypatch):
+    agent = User.objects.create(email="bot1@agents.bitcafe.invalid", username="bot1")
+    WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
+    c = Client()
+
+    def fresh():
+        c.cookies[settings.SESSION_COOKIE_NAME] = sso.agent_session(agent)
+
+    fresh()
+    assert me(c)[0] == 200
+    slug = listed.workspace.slug
+    page = f"/api/workspaces/{slug}/projects/{uuid.uuid4()}/pages/{uuid.uuid4()}/"
+
+    def shut(method, path):
+        return b"for the live editor only" in getattr(c, method)(path).content
+
+    for path in (page, f"{page}description/"):
+        assert not shut("get", path) and not shut("patch", path), "there the page's own rules decide"
+    for method, path in (
+        ("post", "/api/users/api-tokens/"),
+        ("get", "/api/users/api-tokens/"),
+        ("patch", "/api/users/me/"),
+        ("get", f"/api/workspaces/{slug}/members/"),
+        ("delete", page),
+        ("get", f"{page}versions/"),
+        ("post", f"{page}description/"),
+        ("patch", f"{page}versions/"),
+        ("get", f"/api/workspaces/{slug}/workspace-members/me/"),
+        ("get", "/api/users/me/x/api/users/me/"),
+    ):
+        assert shut(method, path), (method, path)
+    assert me(c)[0] == 200, "and it is still there"
+    monkeypatch.setattr(settings, "SESSION_SAVE_EVERY_REQUEST", True)
+    began = timezone.now()
+    for minutes, answer in ((4, 200), (4.9, 200), (5.1, 401)):  # being used does not make it last longer
+        monkeypatch.setattr(timezone, "now", lambda m=minutes: began + timedelta(minutes=m))
+        assert me(c)[0] == answer, minutes
+    monkeypatch.undo()
+    fresh()
+    User.objects.filter(pk=agent.pk).update(email="now.a.person@bitcafe.example")
+    assert me(c)[0] == 403
+
+
+def test_an_old_session_does_not_get_past_the_list_when_its_account_becomes_a_bot(listed):
+    c = Client()
+    assert me(c, **gate(email=ANA["email"]))[0] == 200 and me(c)[0] == 200
+    listed(OWN)
+    User.objects.filter(email=ANA["email"]).update(is_bot=True)
+    assert me(c)[0] == 403
+    with pytest.raises(ValueError):
+        sso.agent_session(User.objects.get(email=ANA["email"]))
 
 
 def key_of(user, workspace):

@@ -38,7 +38,7 @@ The one sign-in is Pangolin's (auth.bitcafe.si); Plane has no sign-in page of it
 `bitcafe/proxy/Caddyfile` has two listeners. The main one (`:80`) is for agents with API keys and for bitcafe's server: it deletes `X-Bitcafe-Gate` and every `Remote-*` header and closes the sign-in paths.
 The gate (`:8090`) is reachable only by Pangolin's Newt connector (the nft fence in whiteboard `systems/plane`). Badger replaces any client-sent `Remote-*` with the signed-in person's; the gate adds `X-Bitcafe-Gate` with `BITCAFE_GATE_SECRET`.
 `apps/api/bitcafe/sso.py` signs that person in on a GET, creating the Plane user on the first visit as a member of `BITCAFE_WORKSPACE_SLUG`. Bots, deactivated accounts and requests without a person get 403.
-With `BITCAFE_PEOPLE_FILE` (the workspace's list of people) and `BITCAFE_PEOPLE_WORKSPACE` (its id there), only people on the list get in, with the list's role: admin, member or viewer (Plane's guest). The list is looked at on every request and wins over a role set in Plane. People join every open project, and "guests see all" is switched on there for viewers. A viewer changes nothing but their own settings, though Plane lets a guest comment. It also holds for a person's session without the gate's header, as the live editor sends it; a new list is also applied whole, once: whoever is not on it leaves the workspace. It holds for a person's API key as for their session. Agents and bots are left alone. When the list cannot be used, only Plane's present workspace admins get in. The format is at the top of `sso.py`.
+With `BITCAFE_PEOPLE_FILE` (the workspace's list of people) and `BITCAFE_PEOPLE_WORKSPACE` (its id there), only people on the list get in, with the list's role: admin, member or viewer (Plane's guest). The list is looked at on every request and wins over a role set in Plane. People join every open project, and "guests see all" is switched on there for viewers. A viewer changes nothing but their own settings, though Plane lets a guest comment. It also holds for a person's session without the gate's header, as the live editor sends it; a new list is also applied whole, once: whoever is not on it leaves the workspace. It holds for a person's API key as for their session. Agents and bots are left alone with their keys. An agent's session goes on without the gate only if `sso.agent_session` gave it out, for five minutes and for what the live editor asks; no agent passes the gate. When the list cannot be used, only Plane's present workspace admins get in. The format is at the top of `sso.py`.
 The gate also closes god-mode and lets only `BITCAFE_FRAME_ANCESTORS` (bitcafe) frame Plane. `bitcafe/proxy/test/test.sh` checks both listeners.
 
 ## No phone-home
@@ -58,6 +58,11 @@ User-configured integrations (OAuth providers, SMTP, Unsplash, LLM keys, webhook
 
 Only active project admins and members reach them; guests do not.
 `apps/web/bitcafe/hub-links.tsx` shows the links as chips on the work item. hub2 keeps the reverse link (whiteboard `systems/plane`).
+
+## Page history and source code
+
+Upstream's version task reads `Page.description`, which upstream itself renamed, so no page ever gets a version (makeplane/plane issue 10150). `apps/api/bitcafe/apps.py` gives the model that name back, and only while upstream has none.
+"Source code" in the bottom menu opens `/source-code`, which `bitcafe/proxy/Caddyfile` sends to `BITCAFE_SOURCE_URL`: the running commit's source, as section 13 of the AGPL asks of a changed version. Whoever deploys a release sets it to that commit; unset or empty, it is this repository.
 
 ## Agent inbox and Channels
 

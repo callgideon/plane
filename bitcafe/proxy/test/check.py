@@ -1,10 +1,10 @@
-# check.py MAIN_URL GATE_URL: the proxy's two listeners do what bitcafe/proxy/Caddyfile says (run by test.sh).
+# check.py MAIN_URL GATE_URL SOURCE_URL: the proxy's two listeners do what bitcafe/proxy/Caddyfile says (run by test.sh).
 import json
 import sys
 import urllib.error
 import urllib.request
 
-main, gate = sys.argv[1], sys.argv[2]
+main, gate, source = sys.argv[1:]
 SECRET = "test-gate-secret"
 FORGED = {"X-Bitcafe-Gate": "forged", "Remote-Email": "intruder@example.com", "Remote-Name": "Intruder", "Remote-Department": "x"}
 
@@ -39,6 +39,19 @@ assert call(gate, "/auth/sign-out/", method="POST")[0] == 200
 for path in ("/god-mode/", "/god-mode", "/api/instances/admins/sign-in/"):
     assert call(gate, path)[0] == 404, path
 assert call(gate, "/api/instances/")[0] == 200
+
+# Source code: both listeners send to SOURCE_URL.
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+for base in (main, gate):
+    try:
+        urllib.request.build_opener(Stay).open(base + "/source-code", timeout=10)
+        raise AssertionError("no redirect")
+    except urllib.error.HTTPError as e:
+        assert (e.code, e.headers["Location"]) == (302, source), (e.code, e.headers["Location"])
 
 # Framing: only bitcafe may frame Plane through the gate (the upstream's X-Frame-Options DENY is removed).
 status, headers, seen = call(gate, "/workspace/")

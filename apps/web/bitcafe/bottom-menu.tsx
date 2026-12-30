@@ -14,7 +14,14 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useTheme } from "next-themes";
 import { Avatar } from "@makeplane/propel/components/avatar";
-import { AlertCircleOutline, ChevronUpOutline, InboxOutline, KeyOutline, SearchOutline } from "@makeplane/propel/icons";
+import {
+  AlertCircleOutline,
+  ChevronUpOutline,
+  CodeOutline,
+  InboxOutline,
+  KeyOutline,
+  SearchOutline,
+} from "@makeplane/propel/icons";
 import { useOutsideClickDetector } from "@plane/hooks";
 import { cn, getFileURL } from "@plane/utils";
 import { UserMenuRoot } from "@/components/workspace/sidebar/user-menu-root";
@@ -91,6 +98,10 @@ export const BitcafeBottomMenu = observer(function BitcafeBottomMenu() {
           <AlertCircleOutline className="size-4 flex-shrink-0" />
           <span>Alerts</span>
         </Link>
+        <a href="/source-code" target="_blank" rel="noreferrer" className={ROW} onClick={close}>
+          <CodeOutline className="size-4 flex-shrink-0" />
+          <span>Source code</span>
+        </a>
         <div className="my-1 border-t border-(--neutral-500)" />
         <div className="flex items-center px-1">
           <WorkspaceMenuRoot variant="top-navigation" />
