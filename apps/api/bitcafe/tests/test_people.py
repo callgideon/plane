@@ -3,13 +3,16 @@
 """The workspace's list of people (bitcafe/sso.py, BITCAFE_PEOPLE_FILE): who gets in, as what, and what they see."""
 
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 from django.conf import settings
 from django.db import DatabaseError, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from bitcafe import sso
 from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
@@ -204,6 +207,38 @@ def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed,
     assert me(c, **gate(email=agent.email))[0] == 403 and live("view")[0] == 401, "and that signs it out"
     c.force_login(agent)
     assert me(c)[0] == 403, "only a session that we gave out"
+
+
+def test_an_agents_session_is_for_the_live_editor_only_and_ends(listed, monkeypatch):
+    agent = User.objects.create(email="bot1@agents.bitcafe.invalid", username="bot1")
+    WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
+    c = Client()
+
+    def fresh():
+        c.cookies[settings.SESSION_COOKIE_NAME] = sso.agent_session(agent)
+
+    fresh()
+    assert me(c)[0] == 200
+    slug = listed.workspace.slug
+    for method, path in (
+        ("post", "/api/users/api-tokens/"),
+        ("get", "/api/users/api-tokens/"),
+        ("patch", "/api/users/me/"),
+        ("get", f"/api/workspaces/{slug}/members/"),
+        ("delete", f"/api/workspaces/{slug}/projects/{uuid.uuid4()}/pages/{uuid.uuid4()}/"),
+        ("get", "/api/users/me/x/api/users/me/"),
+    ):
+        assert getattr(c, method)(path).status_code == 403, (method, path)
+    assert me(c)[0] == 200, "and it is still there"
+    monkeypatch.setattr(settings, "SESSION_SAVE_EVERY_REQUEST", True)
+    began = timezone.now()
+    for minutes, answer in ((4, 200), (4.9, 200), (5.1, 401)):  # being used does not make it last longer
+        monkeypatch.setattr(timezone, "now", lambda m=minutes: began + timedelta(minutes=m))
+        assert me(c)[0] == answer, minutes
+    monkeypatch.undo()
+    fresh()
+    User.objects.filter(pk=agent.pk).update(email="now.a.person@bitcafe.example")
+    assert me(c)[0] == 403
 
 
 def test_an_old_session_does_not_get_past_the_list_when_its_account_becomes_a_bot(listed):
