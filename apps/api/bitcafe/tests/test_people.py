@@ -3,9 +3,10 @@
 """The workspace's list of people (bitcafe/sso.py, BITCAFE_PEOPLE_FILE): who gets in, as what, and what they see."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
@@ -14,6 +15,7 @@ from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fix
 from plane.db.models import (
     Issue,
     IssueComment,
+    Notification,
     Page,
     Profile,
     Project,
@@ -43,6 +45,7 @@ def listed(env, monkeypatch, tmp_path):  # noqa: F811
         new.replace(path)
 
     put.path, put.workspace = path, env
+    monkeypatch.setattr(sso, "_people", dict.fromkeys(sso._people))  # as a new process
     for key, more in (("OPEN", {}), ("SECR", {"network": 0}), ("OLD", {"archived_at": "2026-01-01T00:00Z"})):
         Project.objects.create(workspace=env, name=key, identifier=key, **{"network": 2, **more})
     put(OWN, ANA, VIC)
@@ -107,6 +110,17 @@ def test_a_viewer_reads_the_work_of_others_and_changes_nothing(listed, monkeypat
     r = a.post(*tries[0][1:], content_type="application/json", **gate(email=ANA["email"]))
     assert r.status_code == 201, "a member comments"
     assert c.patch(ME, {"first_name": "Vic"}, content_type="application/json", **vic).status_code == 200
+    note = Notification.objects.create(
+        workspace=listed.workspace,
+        receiver=User.objects.get(email=VIC["email"]),
+        entity_name="x",
+        title="t",
+        sender="s",
+        read_at="2026-01-01T00:00Z",
+    )
+    assert c.delete(f"{ws}/users/notifications/{note.id}/read/", **vic).status_code == 200
+    note.refresh_from_db()
+    assert note.read_at is None, "their own to mark unread"
     assert c.delete(ME, **vic).status_code == 403 and User.objects.get(email=VIC["email"]).is_active
     r = c.patch(base + "user-properties/", {"display_filters": {}}, content_type="application/json", **vic)
     assert r.status_code < 300, r.status_code
@@ -181,6 +195,141 @@ def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed,
     WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
     key = APIToken.objects.create(user=agent, workspace=listed.workspace, label="k", user_type=0)
     assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key.token).status_code == 200
+
+
+def key_of(user, workspace):
+    return APIToken.objects.create(user=user, workspace=workspace, label="k", user_type=0)
+
+
+@pytest.mark.django_db
+def test_a_new_list_is_applied_whole_also_to_people_who_do_not_come_by(listed, monkeypatch):
+    people, keys = {}, {}
+    for p in (OWN, ANA, VIC):
+        assert me(Client(), **gate(email=p["email"]))[0] == 200
+    for name in ("own", "ana", "vic"):
+        people[name] = User.objects.get(email=f"{name}@bitcafe.example")
+        keys[name] = key_of(people[name], listed.workspace)
+    agent = User.objects.create(email=f"x@{sso.AGENT_DOMAIN}", username="x")
+    bot = User.objects.create(email="bot@bitcafe.example", username="bot", is_bot=True)
+    for u in (agent, bot):
+        WorkspaceMember.objects.create(workspace=listed.workspace, member=u, role=15)
+        keys[u.username] = key_of(u, listed.workspace)
+
+    def ask(name):
+        return Client().get("/api/v1/users/me/", HTTP_X_API_KEY=keys[name].token).status_code
+
+    assert [ask(n) for n in ("own", "ana", "x")] == [200] * 3
+    secret = ProjectMember.objects.create(project=Project.objects.get(identifier="SECR"), member=people["own"], role=20)
+    # the owner leaves, ana reads, vic writes; nobody of them comes by: the first request is an agent's
+    boss = {"email": "boss@bitcafe.example", "name": "boss", "role": "admin"}
+    listed(boss, {**ANA, "role": "viewer"}, {**VIC, "role": "member"})
+    assert ask("x") == 200
+    assert [role(p["email"]) for p in (OWN, ANA, VIC)] == [None, 5, 15]
+    assert [projects(p["email"]) for p in (OWN, ANA, VIC)] == [{}, {"OPEN": 5}, {"OPEN": 15}]
+    # a key does what its owner may: nothing, read, write; an agent's as before
+    issue = f"/api/v1/workspaces/{listed.workspace.slug}/projects/{Project.objects.get(identifier='OPEN').id}/issues/"
+    monkeypatch.setattr("celery.app.task.Task.delay", lambda *a, **kw: None)  # no broker here
+
+    def write(name):
+        body = {"name": f"by {name}"}
+        return Client().post(issue, body, content_type="application/json", HTTP_X_API_KEY=keys[name].token).status_code
+
+    assert [ask(n) for n in ("own", "ana", "vic", "x")] == [403, 200, 200, 200]
+    assert [write(n) for n in ("own", "ana", "vic")] == [403, 403, 201]
+    assert WorkspaceMember.objects.filter(member__in=(agent, bot), role=15, is_active=True).count() == 2
+    # a list that cannot be read does not let the one who left back in, with or without a key; agents go on
+    listed.path.unlink()
+    assert me(Client(), **gate(email=OWN["email"]))[0] == 403 and [ask("own"), ask("x")] == [403, 200]
+    # and back on the list they are there again; a secret project stays shut
+    listed(boss, OWN)
+    assert me(Client(), **gate(email=OWN["email"]))[0] == 200 and projects(OWN["email"]) == {"OPEN": 20}
+    secret.refresh_from_db()
+    assert not secret.is_active
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_list_and_first_visits_at_the_same_time_do_not_block_each_other(listed):
+    """Everybody gets in and ends up right. It did not bring back the rare deadlock settle's lock is there for."""
+    for i in range(12):
+        Project.objects.create(workspace=listed.workspace, name=f"P{i}", identifier=f"P{i}", network=2)
+    crowd = [{"email": f"p{i}@bitcafe.example", "name": f"p{i}"} for i in range(24)]
+
+    def visit(p):
+        try:
+            sso._people.update(applied=None)  # as another process would: the whole list again
+            return me(Client(), **gate(email=p["email"]))[0]
+        finally:
+            connection.close()
+
+    for turn in range(3):  # the first time everybody is new; then every role changes
+        roles = {p["email"]: ("viewer", "member", "admin")[(i + turn) % 3] for i, p in enumerate(crowd)}
+        Project.objects.update(guest_view_all_features=False)
+        listed(OWN, *({**p, "role": roles[p["email"]]} for p in crowd))
+        with ThreadPoolExecutor(24) as pool:
+            assert set(pool.map(visit, crowd)) == {200}
+        assert {p["email"]: role(p["email"]) for p in crowd} == {e: sso.ROLES[r] for e, r in roles.items()}
+
+
+@pytest.mark.django_db
+def test_a_list_that_could_not_be_applied_is_tried_again(listed, monkeypatch):
+    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
+    listed(OWN)
+
+    def broken():
+        raise DatabaseError("gone")
+
+    key = key_of(User.objects.get(email=ANA["email"]), listed.workspace).token
+    with monkeypatch.context() as m:
+        m.setattr(sso.transaction, "atomic", broken)
+        assert me(Client(), **gate(email=ANA["email"]))[0] == 403 and role(ANA["email"]) == 15
+        assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key).status_code == 403, "it does not depend on it"
+    assert me(Client())[0] == 401 and role(ANA["email"]) is None
+
+
+@pytest.mark.django_db
+def test_somebody_who_is_only_in_a_project_leaves_it_too(listed):
+    user = User.objects.create(email="only@bitcafe.example", username="only")
+    row = ProjectMember.objects.create(project=Project.objects.get(identifier="SECR"), member=user, role=15)
+    assert me(Client())[0] == 401
+    row.refresh_from_db()
+    assert not row.is_active
+
+
+@pytest.mark.django_db
+def test_a_list_that_became_old_while_it_waited_is_not_applied(listed, monkeypatch):
+    c = Client()
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    real = sso.transaction.atomic
+
+    def atomic(*a, **kw):  # a newer list is there by the time the lock is had
+        monkeypatch.setattr(sso.transaction, "atomic", real)
+        listed(OWN, ANA)
+        return real(*a, **kw)
+
+    for act in (sso.apply_list, lambda: sso.settle(User.objects.get(email=ANA["email"]), 5, True)):
+        listed(OWN, {**ANA, "role": "viewer"})
+        monkeypatch.setattr(sso.transaction, "atomic", atomic)
+        act()
+        assert (role(ANA["email"]), projects(ANA["email"])) == (15, {"OPEN": 15})
+
+
+@pytest.mark.django_db
+def test_a_new_viewer_still_sees_the_work_before_their_next_page_load(listed):
+    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
+    Project.objects.update(guest_view_all_features=False)
+    listed(OWN, {**ANA, "role": "viewer"})
+    sso.apply_list()
+    assert Project.objects.get(identifier="OPEN").guest_view_all_features
+    assert not Project.objects.get(identifier="SECR").guest_view_all_features
+
+
+@pytest.mark.django_db
+def test_an_older_account_with_an_open_session_is_finished_on_its_next_page_load(listed):
+    c = Client()
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    Profile.objects.filter(user__email=VIC["email"]).update(is_onboarded=False)
+    assert me(c, **gate(email=VIC["email"]))[0] == 200
+    assert Profile.objects.get(user__email=VIC["email"]).is_onboarded
 
 
 @pytest.mark.django_db
@@ -315,7 +464,7 @@ def test_agents_and_bots_stay_out_even_when_listed(listed):
 
 
 @pytest.mark.django_db
-def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_three(listed, monkeypatch):
+def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_four(listed, monkeypatch):
     def queries(client, path):
         with CaptureQueriesContext(connection) as seen:
             assert client.get(path, **gate(email=VIC["email"])).status_code == 200
@@ -326,4 +475,4 @@ def test_somebody_unchanged_costs_two_queries_more_and_a_page_load_three(listed,
         queries(c, path)
     with_list = queries(c, ME), queries(c, settings)
     monkeypatch.delenv("BITCAFE_PEOPLE_FILE")
-    assert with_list == (queries(c, ME) + 3, queries(c, settings) + 2)
+    assert with_list == (queries(c, ME) + 4, queries(c, settings) + 2)

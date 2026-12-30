@@ -12,13 +12,14 @@ A GET or HEAD from the gate signs the person in (creating the Plane user on firs
 BITCAFE_WORKSPACE_SLUG's workspace). A session that names someone else is signed out on any method.
 Bots, agents, deactivated accounts and requests with no person are refused.
 
-With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (its format and the rules for
-a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
-every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
-of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
-be used, only those who are workspace admins in Plane already get in. The list also holds for a person's session
-that comes without the gate: Plane's live editor asks and saves with the session cookie alone. API keys are not
-people and are not looked at here.
+With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what: admin, member or viewer, Plane's
+guest. It is {"workspace": W, "people": [{"email", "name", "role"}]}, taken whole or not at all (read_people).
+It is looked at on every request, and it wins over a role set by hand in Plane. People join every open project; a
+viewer reads all of it and changes nothing but their own settings (Plane itself lets a guest comment). When the
+list cannot be used, only those who are workspace admins in Plane already get in. The list also holds for a
+person's session that comes without the gate: Plane's live editor asks and saves with the session cookie alone.
+It holds for a person's API key as for their session. A new list is also applied whole, once: whoever is not on it
+leaves the workspace.
 """
 
 import hmac
@@ -31,12 +32,13 @@ import uuid
 from django.contrib.auth import logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import HttpResponseForbidden, JsonResponse
 
 from plane.authentication.utils.login import user_login
 from plane.db.models import Profile, Project, ProjectMember, User, Workspace, WorkspaceMember
+from plane.db.models.api import APIToken
 
 log = logging.getLogger("plane.api")
 
@@ -99,7 +101,7 @@ def read_people(text, workspace):
     return roles
 
 
-_people = {"key": None, "roles": None, "error": None}  # the list as last read, by this process
+_people = {"key": None, "roles": None, "error": None, "applied": None}  # the list as last read, by this process
 
 
 def people(path):
@@ -134,6 +136,62 @@ def the_workspace():
     return Workspace.objects.filter(slug=slug).first() if slug else None
 
 
+def humans():
+    return User.objects.filter(is_bot=False).exclude(email__endswith="@" + AGENT_DOMAIN)
+
+
+def apply_list():
+    """Once per new list and process: Plane's memberships follow it whole, also for people who never come by.
+    Whoever is not on it leaves, and a changed role is changed."""
+    path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
+    if not path or people(path) is None or _people["applied"] == _people["key"]:
+        return
+    workspace = the_workspace()
+    if workspace is None:
+        return
+    try:
+        with transaction.atomic():
+            Workspace.objects.select_for_update().get(pk=workspace.pk)
+            # read again now that nobody else writes: whoever comes last has the newest list
+            roles, key = people(path), _people["key"]
+            if roles is None:
+                return
+            here = WorkspaceMember.objects.filter(workspace=workspace)
+            joined = ProjectMember.objects.filter(workspace=workspace)
+            among = Q(id__in=here.values("member_id")) | Q(id__in=joined.values("member_id"))
+            listed = [
+                (pk, roles.get((email or "").lower()))
+                for pk, email in humans().filter(among).values_list("id", "email")
+            ]
+            gone = [pk for pk, role in listed if role is None]
+            for rows in (here, joined):
+                rows.filter(member__in=gone, is_active=True).update(is_active=False)
+            for new in ROLES.values():
+                changed = here.filter(member__in=[pk for pk, role in listed if role == new]).exclude(role=new)
+                changed = list(changed.values_list("member_id", flat=True))
+                for rows in (here, joined):
+                    rows.filter(member__in=changed).update(role=new)
+            if GUEST in roles.values():
+                open_projects(workspace).filter(guest_view_all_features=False).update(guest_view_all_features=True)
+    except DatabaseError as e:  # the next request tries again; who gets in does not depend on it
+        log.error("bitcafe sign-in: people list not applied to Plane's members: %s", type(e).__name__)
+        return
+    _people["applied"] = key
+
+
+def key_owner(request):
+    """The email of the person whose API key this request carries; "" for no key, an agent's or a bot's."""
+    key = request.headers.get("X-Api-Key", "")
+    if not key or not os.environ.get("BITCAFE_PEOPLE_FILE", ""):
+        return ""
+    keys = APIToken.objects.filter(token=key, user__in=humans())
+    return (keys.values_list("user__email", flat=True).first() or "").lower()
+
+
+def open_projects(workspace):
+    return Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
+
+
 def listed_role(email):
     """(may this person in, their role by the list; None: the list says nothing about roles)."""
     path = os.environ.get("BITCAFE_PEOPLE_FILE", "")
@@ -156,22 +214,27 @@ def settle(user, role, every_project):
     if not changed and not every_project:
         return
     joined = ProjectMember.objects.filter(**where)
-    projects = Project.objects.filter(workspace=workspace, network=OPEN, archived_at__isnull=True)
-    todo = ~Q(id__in=joined.values("project_id"))
-    if role == GUEST:  # without this a guest sees only the work items they made
-        todo |= Q(guest_view_all_features=False)
-    todo = list(projects.filter(todo))
-    if not changed and not todo:
+    projects = open_projects(workspace)
+
+    def todo():
+        missing = ~Q(id__in=joined.values("project_id"))
+        if role == GUEST:  # without this a guest sees only the work items they made
+            missing |= Q(guest_view_all_features=False)
+        return projects.filter(missing)
+
+    if not changed and not todo().exists():
         return
     with transaction.atomic():
-        if changed:
-            _, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
-            if not made:
-                WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
+        Workspace.objects.select_for_update().get(pk=workspace.pk)  # the same lock first as apply_list
+        role = listed_role(user.email.lower())[1]  # the list may be a newer one by now
+        if role is None:
+            return
+        row, made = WorkspaceMember.objects.get_or_create(**where, defaults={"role": role})
+        if made or row.role != role or not row.is_active:
+            WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
             joined.update(role=role)  # a secret project they were taken out of stays shut
             joined.filter(project__in=projects).update(is_active=True)
-        # asked again under a lock: one may have become secret since
-        for project in projects.filter(id__in=[p.id for p in todo]).select_for_update():
+        for project in todo().select_for_update():
             ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
         if role == GUEST:
             projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
@@ -179,9 +242,9 @@ def settle(user, role, every_project):
 
 def finish(user):
     """An account from before the list: Plane's welcome pages would ask it to make or join a workspace."""
-    workspace = the_workspace()
     profile = Profile.objects.filter(user=user, is_onboarded=False).first()
-    if workspace and profile:
+    workspace = the_workspace() if profile else None
+    if workspace:
         onboard(profile, workspace)
         profile.save()
 
@@ -240,7 +303,7 @@ def not_for(request, allowed, role):
     if not allowed:
         return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
     writes = request.method not in ("GET", "HEAD", "OPTIONS")
-    mine = request.method != "DELETE" and OWN.match(request.path)  # not DELETE: that ends the account
+    mine = OWN.match(request.path) and (request.method != "DELETE" or "/users/notifications/" in request.path)
     if role == GUEST and (writes and not mine or is_live(request) and request.GET.get("action") == "edit"):
         return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
     return None
@@ -251,6 +314,9 @@ class GateSignIn:
         self.get_response = get_response
 
     def __call__(self, request):
+        apply_list()
+        if (owner := key_owner(request)) and (no := not_for(request, *listed_role(owner))):
+            return no
         email = gate_email(request)
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
         if "instances" in request.path:
@@ -290,6 +356,8 @@ class GateSignIn:
             return no
         if role is not None:
             settle(request.user, role, request.path == ME)
+            if request.path == ME:
+                finish(request.user)
         response = self.get_response(request)
         if role == GUEST and is_live(request) and response.status_code == 200:
             # Plane lets a guest write to a page they own
