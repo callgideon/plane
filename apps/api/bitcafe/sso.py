@@ -62,11 +62,13 @@ NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 EMAIL_MAX = User._meta.get_field("email").max_length
 AGENT_DOMAIN = "agents.bitcafe.invalid"  # bitcafe_admin's agents sign in with their API key only, never here
 AGENT_SESSION = "bitcafe_agent"  # the mark on a session that agent_session gave out
-# all that Plane's live server asks with the session it is given (apps/live/src/services), and so all that one is for
-LIVE_PAGE = r"/api/workspaces/[^/]+/projects/[^/]+/pages/[^/]+/"
+# what Plane's live server asks with a session to open and save a page (apps/live/src/services), and so all that this
+# one is for; exporting a page as PDF asks for more, and is not for agents
+_PAGE = r"/api/workspaces/[^/]+/projects/[^/]+/pages/[^/]+/"
+_ACCESS = r"/api/workspaces/[^/]+/pages/[^/]+/live-access/"
 LIVE_ASKS = {
-    "GET": re.compile(rf"/api/(users/me|workspaces/[^/]+/pages/[^/]+/live-access)/|{LIVE_PAGE}(\w+/)?"),
-    "PATCH": re.compile(rf"{LIVE_PAGE}(description/)?"),
+    "GET": re.compile(rf"/api/users/me/|{_ACCESS}|{_PAGE}|{_PAGE}description/|{_PAGE}mentions/"),
+    "PATCH": re.compile(rf"{_PAGE}|{_PAGE}description/"),
 }
 
 

@@ -220,15 +220,26 @@ def test_an_agents_session_is_for_the_live_editor_only_and_ends(listed, monkeypa
     fresh()
     assert me(c)[0] == 200
     slug = listed.workspace.slug
+    page = f"/api/workspaces/{slug}/projects/{uuid.uuid4()}/pages/{uuid.uuid4()}/"
+
+    def shut(method, path):
+        return b"for the live editor only" in getattr(c, method)(path).content
+
+    for path in (page, f"{page}description/"):
+        assert not shut("get", path) and not shut("patch", path), "there the page's own rules decide"
     for method, path in (
         ("post", "/api/users/api-tokens/"),
         ("get", "/api/users/api-tokens/"),
         ("patch", "/api/users/me/"),
         ("get", f"/api/workspaces/{slug}/members/"),
-        ("delete", f"/api/workspaces/{slug}/projects/{uuid.uuid4()}/pages/{uuid.uuid4()}/"),
+        ("delete", page),
+        ("get", f"{page}versions/"),
+        ("post", f"{page}description/"),
+        ("patch", f"{page}versions/"),
+        ("get", f"/api/workspaces/{slug}/workspace-members/me/"),
         ("get", "/api/users/me/x/api/users/me/"),
     ):
-        assert getattr(c, method)(path).status_code == 403, (method, path)
+        assert shut(method, path), (method, path)
     assert me(c)[0] == 200, "and it is still there"
     monkeypatch.setattr(settings, "SESSION_SAVE_EVERY_REQUEST", True)
     began = timezone.now()
