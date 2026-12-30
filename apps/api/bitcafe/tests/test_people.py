@@ -11,7 +11,8 @@ from django.test.utils import CaptureQueriesContext
 
 from bitcafe import sso
 from bitcafe.tests.test_sso import ME, env, gate, me  # noqa: F401  env is a fixture
-from plane.db.models import Issue, IssueComment, Project, ProjectMember, State, User, WorkspaceMember
+from plane.db.models import Issue, IssueComment, Profile, Project, ProjectMember, State, User, WorkspaceMember
+from plane.db.models.api import APIToken
 
 OWN = {"email": "own@bitcafe.example", "name": "own", "role": "admin"}
 ANA = {"email": "ana@bitcafe.example", "name": "ana", "role": "member"}
@@ -135,6 +136,48 @@ def test_a_secret_project_somebody_was_taken_out_of_stays_shut(listed):
 
 
 @pytest.mark.django_db
+def test_the_list_holds_for_a_session_that_comes_without_the_gate(listed):
+    """As the live editor does: the session cookie alone. An agent's API key is no session and goes on."""
+    c = Client()
+    assert me(c, **gate(email=ANA["email"]))[0] == 200
+    onboard = "/api/workspaces/x/projects/"
+    assert me(c)[0] == 200 and c.post(onboard, {}, content_type="application/json").status_code != 200
+    listed(OWN, {**ANA, "role": "viewer"})
+    r = c.post(onboard, {}, content_type="application/json")
+    assert me(c)[0] == 200 and r.status_code == 403 and "not change" in r.json()["error"]
+    listed(OWN)
+    assert me(c)[0] == 403
+    assert me(Client())[0] == 401, "nobody signed in: Plane's own answer"
+    agent = User.objects.create(email=f"x@{sso.AGENT_DOMAIN}", username="x")
+    WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
+    key = APIToken.objects.create(user=agent, workspace=listed.workspace, label="k", user_type=0)
+    assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key.token).status_code == 200
+
+
+@pytest.mark.django_db
+def test_a_project_that_becomes_secret_while_people_join_stays_shut(listed, monkeypatch):
+    real = sso.transaction.atomic
+
+    def atomic(*a, **kw):
+        Project.objects.filter(identifier="OPEN").update(network=0)
+        return real(*a, **kw)
+
+    user = User.objects.create(email=VIC["email"], username="vic")
+    monkeypatch.setattr(sso.transaction, "atomic", atomic)
+    sso.settle(user, 5, True)
+    assert role(VIC["email"]) == 5 and projects(VIC["email"]) == {}
+
+
+@pytest.mark.django_db
+def test_an_older_account_does_not_get_stuck_in_the_welcome_pages(listed):
+    user = User.objects.create(email=VIC["email"], username="vic")
+    Profile.objects.create(user=user)
+    assert me(Client(), **gate(email=VIC["email"]))[0] == 200
+    profile = Profile.objects.get(user=user)
+    assert profile.is_onboarded and profile.last_workspace_id == listed.workspace.id
+
+
+@pytest.mark.django_db
 def test_a_read_that_fails_once_is_tried_again(listed, monkeypatch):
     c = Client()
     assert me(c, **gate(email=VIC["email"]))[0] == 200
@@ -198,6 +241,7 @@ def test_a_list_that_cannot_be_used_lets_only_planes_admins_in(listed, monkeypat
         '{"workspace": "ours", "people": {}}',
         good[:-1] + ', "x": NaN}',
     ]
+    bad.append("[" * 200000)
     bad.append(json.dumps({"people": [OWN, VIC]}))
     bad.append(json.dumps({"workspace": "other", "people": [OWN, VIC]}))
     wrong = [ANA, VIC], [OWN, VIC, None], [OWN, VIC, "ana"], [OWN, VIC, ANA, {**ANA, "name": "ana2"}], []
@@ -227,10 +271,15 @@ def test_a_list_that_cannot_be_used_lets_only_planes_admins_in(listed, monkeypat
 @pytest.mark.django_db
 def test_agents_and_bots_stay_out_even_when_listed(listed):
     User.objects.create(email="bot@bitcafe.example", username="bot", is_bot=True)
-    agent = f"a@{sso.AGENT_DOMAIN}"
-    listed(OWN, {**ANA, "email": "bot@bitcafe.example"}, {**VIC, "email": agent})
-    assert [me(Client(), **gate(email=e))[0] for e in ("bot@bitcafe.example", agent)] == [403, 403]
+    agent, made = f"a@{sso.AGENT_DOMAIN}", f"b@{sso.AGENT_DOMAIN}"
+    row = WorkspaceMember.objects.create(
+        workspace=listed.workspace, member=User.objects.create(email=made, username="b"), role=15
+    )
+    listed(OWN, {**ANA, "email": "bot@bitcafe.example"}, {**VIC, "email": agent}, {**VIC, "email": made, "name": "b"})
+    assert [me(Client(), **gate(email=e))[0] for e in ("bot@bitcafe.example", agent, made)] == [403] * 3
     assert not User.objects.filter(email=agent).exists()
+    row.refresh_from_db()
+    assert (row.role, row.is_active) == (15, True), "an agent keeps its place"
 
 
 @pytest.mark.django_db

@@ -16,7 +16,9 @@ With BITCAFE_PEOPLE_FILE the workspace's own list says who gets in and as what (
 a reader: whiteboard systems/accounts/README.md): admin, member or viewer, Plane's guest. It is looked at on
 every request, and it wins over a role set by hand in Plane. People join every open project; a viewer reads all
 of it and changes nothing but their own settings (Plane itself lets a guest comment). When the list cannot
-be used, only those who are workspace admins in Plane already get in.
+be used, only those who are workspace admins in Plane already get in. The list also holds for a person's session
+that comes without the gate: Plane's live editor asks and saves with the session cookie alone. API keys are not
+people and are not looked at here.
 """
 
 import hmac
@@ -120,8 +122,9 @@ def people(path):
 def _read(data, workspace):
     try:
         return read_people(data.decode(), workspace)
-    except ValueError as e:  # also not JSON, not UTF-8
-        why = "not JSON in UTF-8" if isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)) else e
+    except (ValueError, RecursionError) as e:
+        odd = (json.JSONDecodeError, UnicodeDecodeError, RecursionError)
+        why = "not JSON in UTF-8" if isinstance(e, odd) else e
         log.error("bitcafe sign-in: people list not used (%s), only Plane's workspace admins get in", why)
         return None
 
@@ -167,7 +170,12 @@ def settle(user, role, every_project):
                 WorkspaceMember.objects.filter(**where).update(role=role, is_active=True)
             joined.update(role=role)  # a secret project they were taken out of stays shut
             joined.filter(project__in=projects).update(is_active=True)
-        for project in todo:
+            profile = Profile.objects.filter(user=user, is_onboarded=False).first()
+            if profile:  # an account from before: its welcome pages would ask for a workspace
+                onboard(profile, workspace)
+                profile.save()
+        # asked again under a lock: one may have become secret since
+        for project in projects.filter(id__in=[p.id for p in todo]).select_for_update():
             ProjectMember.objects.get_or_create(project=project, member=user, defaults={"role": role})
         if role == GUEST:
             projects.filter(guest_view_all_features=False).update(guest_view_all_features=True)
@@ -217,6 +225,15 @@ def person(email, name=""):
     return user
 
 
+def not_for(request, allowed, role):
+    """The answer to somebody the list keeps out, or keeps from writing; None: go on."""
+    if not allowed:
+        return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
+    if role == GUEST and request.method not in ("GET", "HEAD", "OPTIONS") and not OWN.match(request.path):
+        return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
+    return None
+
+
 class GateSignIn:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -224,13 +241,16 @@ class GateSignIn:
     def __call__(self, request):
         email = gate_email(request)
         # "instances" paths carry god-mode's own session (plane SessionMiddleware); the gate never signs in there
-        if email is None or "instances" in request.path:
+        if "instances" in request.path:
             return self.get_response(request)
+        if email is None:
+            user = request.user
+            return (user.is_authenticated and not_for(request, *listed_role(user.email))) or self.get_response(request)
         allowed, role = listed_role(email) if email else (True, None)
-        if role == GUEST and request.method not in ("GET", "HEAD", "OPTIONS") and not OWN.match(request.path):
-            return JsonResponse({"error": "You can read here, not change anything. Ask an admin for more."}, status=403)
         signed_in = request.user.is_authenticated
         if allowed and signed_in and request.user.email == email and may_sign_in(request.user):
+            if no := not_for(request, allowed, role):
+                return no
             if role is not None:
                 settle(request.user, role, request.path == ME)
             return self.get_response(request)
@@ -240,8 +260,8 @@ class GateSignIn:
             request.session.flush()
         if not email:
             return HttpResponseForbidden("bitcafe sign-in: no person on this request")
-        if not allowed:
-            return HttpResponseForbidden("bitcafe sign-in: this account has no access here. Ask an admin for it.")
+        if no := not_for(request, allowed, role):
+            return no
         page = request.method in ("GET", "HEAD")  # only a page load signs in
         user = person(email, request.META.get(NAME_HEADER, "")) if page else User.objects.filter(email=email).first()
         if not page and user is None:
