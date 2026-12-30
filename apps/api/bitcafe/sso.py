@@ -329,8 +329,8 @@ class GateSignIn:
         if "instances" in request.path:
             return self.get_response(request)
         if email is None:
-            if not request.user.is_authenticated:
-                return self.get_response(request)
+            if not request.user.is_authenticated or not may_sign_in(request.user):
+                return self.get_response(request)  # nobody, or an agent's own session: the list is about people
             return self.let_in(request, *listed_role(request.user.email))
         allowed, role = listed_role(email) if email else (True, None)
         signed_in = request.user.is_authenticated

@@ -40,6 +40,19 @@ for path in ("/god-mode/", "/god-mode", "/api/instances/admins/sign-in/"):
     assert call(gate, path)[0] == 404, path
 assert call(gate, "/api/instances/")[0] == 200
 
+# Source code: both listeners send to the address in BITCAFE_SOURCE_URL.
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+for base in (main, gate):
+    try:
+        urllib.request.build_opener(Stay).open(base + "/source-code", timeout=10)
+        raise AssertionError("no redirect")
+    except urllib.error.HTTPError as e:
+        assert (e.code, e.headers["Location"]) == (302, "https://source.example/tree/abc"), (e.code, e.headers["Location"])
+
 # Framing: only bitcafe may frame Plane through the gate (the upstream's X-Frame-Options DENY is removed).
 status, headers, seen = call(gate, "/workspace/")
 assert seen["port"] == 3000

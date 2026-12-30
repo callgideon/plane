@@ -12,6 +12,7 @@ docker run -d --name "$id-echo" --network "$id" \
   -v "$here/echo.py:/echo.py:ro" python:3.12-alpine python /echo.py >/dev/null
 docker run -d --name "$id-caddy" --network "$id" -p 127.0.0.1::80 -p 127.0.0.1::8090 \
   -e BITCAFE_GATE_SECRET=test-gate-secret -e BITCAFE_FRAME_ANCESTORS=https://bitcafe.example \
+  -e BITCAFE_SOURCE_URL=https://source.example/tree/abc \
   -v "$here/../Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.4-alpine >/dev/null
 main=http://$(docker port "$id-caddy" 80/tcp | head -1)
 gate=http://$(docker port "$id-caddy" 8090/tcp | head -1)

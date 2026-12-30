@@ -195,6 +195,12 @@ def test_the_list_holds_for_the_live_editor_which_comes_without_the_gate(listed,
     WorkspaceMember.objects.create(workspace=listed.workspace, member=agent, role=15)
     key = APIToken.objects.create(user=agent, workspace=listed.workspace, label="k", user_type=0)
     assert Client().get("/api/v1/users/me/", HTTP_X_API_KEY=key.token).status_code == 200
+    # an agent's own session, as the live editor sends it, is no person's either; through the gate it stays shut
+    ProjectMember.objects.create(workspace=listed.workspace, project=project, member=agent, role=15)
+    c = Client()
+    c.force_login(agent)
+    assert (live("view"), live("edit")) == ((200, False), (200, None)) and save("by an agent") == (200, "by an agent")
+    assert me(c, **gate(email=agent.email))[0] == 403 and live("view")[0] == 401, "and that signs it out"
 
 
 def key_of(user, workspace):

@@ -7,6 +7,9 @@
 		max_size {$FILE_SIZE_LIMIT:5242880}
 	}
 
+	# the menu's "Source code": the running commit's source (AGPL section 13), named by whoever runs it
+	redir /source-code {$BITCAFE_SOURCE_URL:https://github.com/callgideon/plane} 302
+
 	redir /spaces /spaces/ permanent
 	reverse_proxy /spaces/* space:3000
 
