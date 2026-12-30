@@ -296,6 +296,25 @@ def test_somebody_who_is_only_in_a_project_leaves_it_too(listed):
 
 
 @pytest.mark.django_db
+def test_every_membership_that_ends_is_logged_with_its_role(listed, monkeypatch):
+    assert me(Client(), **gate(email=ANA["email"]))[0] == 200
+    ana, secret = User.objects.get(email=ANA["email"]), Project.objects.get(identifier="SECR")
+    ProjectMember.objects.create(project=secret, member=ana, role=20)
+    said = []
+    monkeypatch.setattr(sso.log, "warning", lambda text, *a: said.append(text % a))
+    listed(OWN)
+    sso.apply_list()
+    sso.apply_list()
+    opened = Project.objects.get(identifier="OPEN")
+    want = [
+        f"user {ana.id}, workspace_id {listed.workspace.id}, role 15",
+        f"user {ana.id}, project_id {opened.id}, role 15",
+        f"user {ana.id}, project_id {secret.id}, role 20",
+    ]
+    assert sorted(line.split("ended: ")[1] for line in said) == sorted(want)
+
+
+@pytest.mark.django_db
 def test_a_list_that_became_old_while_it_waited_is_not_applied(listed, monkeypatch):
     c = Client()
     assert me(c, **gate(email=ANA["email"]))[0] == 200

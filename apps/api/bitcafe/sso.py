@@ -164,8 +164,11 @@ def apply_list():
                 for pk, email in humans().filter(among).values_list("id", "email")
             ]
             gone = [pk for pk, role in listed if role is None]
-            for rows in (here, joined):
-                rows.filter(member__in=gone, is_active=True).update(is_active=False)
+            ends = []
+            for rows, where in ((here, "workspace_id"), (joined, "project_id")):
+                rows = rows.filter(member__in=gone, is_active=True)
+                ends += [(where, *row) for row in rows.values_list("member_id", where, "role")]
+                rows.update(is_active=False)
             for new in ROLES.values():
                 changed = here.filter(member__in=[pk for pk, role in listed if role == new]).exclude(role=new)
                 changed = list(changed.values_list("member_id", flat=True))
@@ -177,6 +180,10 @@ def apply_list():
         log.error("bitcafe sign-in: people list not applied to Plane's members: %s", type(e).__name__)
         return
     _people["applied"] = key
+    for where, user, pk, role in ends:  # enough to put a list right that was short by mistake
+        log.warning(
+            "bitcafe sign-in: not on the people list, membership ended: user %s, %s %s, role %s", user, where, pk, role
+        )
 
 
 def key_owner(request):
