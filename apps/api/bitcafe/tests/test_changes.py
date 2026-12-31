@@ -374,7 +374,7 @@ def test_a_work_item_is_archived_only_when_closed_and_an_agents(w):
     assert item.archived_at, "a person put it back and away again: that is not the agent's to undo"
 
 
-def test_a_new_thing_has_its_first_row_and_goes_away_again_unless_a_person_answered(w):
+def test_a_new_thing_has_its_first_row(w):
     new = dict(project="one", name="N", description_html="<p>n</p>", why="because", run="r1")
     page, item = (w.ask("new", kind=kind, **new) for kind in ("page", "item"))
     assert (page["verb"], page["run"], item["key"]) == ("new", "ann/r1", "ONE-1")
@@ -383,21 +383,7 @@ def test_a_new_thing_has_its_first_row_and_goes_away_again_unless_a_person_answe
     assert made.created_by == w.ann and made.state.name == "Todo"
     assert w.ask("new", kind="item", **{**new, "project": "TWO"})[0] == 404
     away = dict(field="archived", verb="undo", undoes=item["id"], before="", after="archived")
-    where = {"issue": made, "project": w.project, "workspace": w.ws}
-    comment = IssueComment.objects.create(**where, actor=w.pia, comment_html="<p>?</p>")
-    assert "wrote on it" in w.change(made, **away)[1]
-    IssueComment.objects.filter(pk=comment.pk).update(actor=w.bob)
-    assert "another agent" in w.change(made, **away)[1], "what bob wrote on it would go away with it"
-    IssueComment.objects.filter(pk=comment.pk).update(actor=w.ann)
-    w.acted(made, w.ann, None)
-    Issue.objects.filter(pk=made.pk).update(updated_by=w.bob)
-    assert "another agent" in w.change(made, **away)[1], "bob wrote in it past the door"
-    Issue.objects.filter(pk=made.pk).update(updated_by=w.ann)
-    row = w.change(made, who="bob", verb="append", before="<p>n</p>", after="<p>n</p><p>b</p>", own=[0, 1])
-    Issue.objects.filter(pk=made.pk).update(updated_by=w.ann)
-    assert "another agent" in w.change(made, **away)[1], "bob wrote in it, and the log says so"
-    Change.objects.filter(pk=row["id"]).update(actor=w.ann)
-    assert w.change(made, **away)["undoes"] == item["id"]
+    assert "close it first" in w.change(made, **away)[1], "no way round the rules for putting it away"
 
 
 def test_the_older_way_to_make_a_page_is_in_the_log_too_for_agents(w):
@@ -424,7 +410,9 @@ def test_one_chat_without_a_long_pause_is_one_run(w):
     assert run(chat="c2") != first and run("bob", chat="c1").startswith("bob/c1-")
     assert run(run="mine") == run(run="ann/mine") == "ann/mine"
     assert run("bob", run="ann/mine") == "bob/ann/mine", "nobody writes into another one's run"
-    for name in ("r" * 101, "ann/" + "r" * 200):
+    long = run(run="r" * 100)
+    assert long == "ann/" + "r" * 100 == run(run=long) and len(w.ask("log", who="bob", run=long)["changes"]) == 2
+    for name in ("r" * 101, "ann/" + "r" * 101):
         assert w.change(page, verb="set", before="a", after="b", run=name) == (
             400,
             "the name of a run has at most 100 characters",

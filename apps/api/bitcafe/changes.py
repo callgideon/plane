@@ -3,7 +3,8 @@
 """Agents keep pages and work items up to date: what Plane's database decides, and the log of every change.
 
 An agent changes only what an agent wrote. A person's words are answered beside them, never changed; things are closed
-or archived, never deleted; and every change can be undone.
+or archived, never deleted; and every change can be undone. (That something was made is not undone: a work item is
+closed and archived instead, by its own rules.)
 
 Only the door (apps/live/bitcafe) calls this, with the agent's own key and the secret that Plane's live server and its
 API share. The door knows the editor's blocks and decides whose each one is, from the last row's `after` and `own`.
@@ -106,21 +107,21 @@ def persons(issue):
     seen = Touched.objects.filter(pk=issue.pk)
     return {
         "text": itself or seen.filter(text=True).exists() or acts.filter(field="description").exists(),
-        "any": itself or seen.exists() or acts.exists() or hung_on(issue, email__endswith=AGENT),
+        "any": itself or seen.exists() or acts.exists() or hung_on(issue),
     }
 
 
-def hung_on(issue, **ours):
-    """Does anything hang on it that is not `ours`: a comment or a reaction to one, a link, a file, a vote, a place in a
-    cycle, a work item under it? Asked of every table that points to work items or comments, also of what was deleted.
-    (Rows without an author are written by Plane's own tasks; what a person did there is in `touched`.)"""
+def hung_on(issue):
+    """Is there anything of a person's that hangs on it: a comment or a reaction to one, a link, a file, a vote, a place
+    in a cycle, a work item under it? Asked of every table that points to work items or comments, also of what was
+    deleted. (Rows without an author are written by Plane's own tasks; what a person did there is in `touched`.)"""
     tables = [(r.related_model, r.field.name) for r in Issue._meta.related_objects]
     tables += [(r.related_model, f"{r.field.name}__issue") for r in IssueComment._meta.related_objects]
     for table, way in tables:
         # deleted in bulk nothing says by whom, and an agent deletes no work item
         theirs = Q(deleted_at__isnull=False) if table is Issue else Q()
         for name in {"created_by", "updated_by", "owned_by", "actor"} & {f.name for f in table._meta.fields}:
-            theirs |= Q(**{f"{name}__isnull": False}) & ~Q(**{f"{name}__{k}": v for k, v in ours.items()})
+            theirs |= Q(**{f"{name}__isnull": False}) & ~Q(**{f"{name}__email__endswith": AGENT})
         if theirs and table._base_manager.filter(theirs, **{way: issue}).exists():
             return True
     return False
@@ -304,11 +305,7 @@ def archive_item(request, slug, issue, row):
     if (issue.archived_at is not None) == bool(row.after):
         raise Refused("it is archived already" if row.after else "it is not archived any more")
     must_be_agents(issue)
-    if row.after and row.undoes_id:  # it takes back that the work item was made
-        others = rows_of(issue).exclude(actor=request.user).exclude(state=Change.FAILED).exists()
-        if others or issue.updated_by not in (None, request.user) or hung_on(issue, pk=request.user.pk):
-            raise Refused("another agent worked on it since: when it is over, close it and then archive it")
-    elif row.after and (issue.state is None or issue.state.group not in CLOSED):
+    if row.after and (issue.state is None or issue.state.group not in CLOSED):
         raise Refused("close it first: Plane archives only what is closed")
     was = json.dumps(IssueSerializer(issue).data, cls=DjangoJSONEncoder)
     issue.archived_at = timezone.now().date() if row.after else None
@@ -414,7 +411,8 @@ class Keep(Base):
         if op not in self.ops:
             return Response({"error": "no such call"}, status=404)
         try:
-            if len(str(request.data.get("run") or "")) > 100:
+            run = str(request.data.get("run") or "").removeprefix(request.user.email.split("@")[0] + "/")
+            if len(run) > 100 and op != "log":  # the log finds any name that it has
                 raise Refused("the name of a run has at most 100 characters", 400)
             return Response(self.ops[op](request, slug, request.data))
         except Refused as e:

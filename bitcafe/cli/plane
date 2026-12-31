@@ -10,7 +10,7 @@
   plane new page|item PROJECT NAME [TEXT] ...
   plane close ITEM [--state NAME] ...     close a work item
   plane archive ITEM ...                  put a closed work item away (a page: not yet)
-  plane undo CHANGE|RUN ...               take back one change, or a run whole
+  plane undo CHANGE|RUN ...               take back one change, or a run whole (not `new`: close and archive the item)
   plane settle CHANGE done|failed ...     say whether an unsure change stands in the page, after you read it
   plane log [REF] [--run RUN] [--by AGENT] [--change N] [-n 20]
 
@@ -109,10 +109,13 @@ def undo(what, common):
     for c in changes:  # the newest first
         out, error = call(op="undo", change=c["id"], **common)
         left += error is not None
-        print(f"change {c['id']}: " + (f"NOT undone: {error}" if error else f"undone, by change {out['id']}"))
-        if out and out["state"] == "unsure":
+        if error:
+            print(f"change {c['id']}: NOT undone: {error}")
+        elif out["state"] == "unsure":
             left += 1
-            print(UNSURE.format(out["id"]))
+            print(f"change {c['id']}: not sure. " + UNSURE.format(out["id"]))
+        else:
+            print(f"change {c['id']}: undone, by change {out['id']}")
     return 1 if left else 0
 
 
@@ -173,7 +176,8 @@ def main():
         print(UNSURE.format(out["id"]))
         return 1
     print(f"done: change {out['id']} in run {out['run']}" + (f", {out.get('key') or out['entity']}" if cmd == "new" else ""))
-    print(f"take it back: plane undo {out['id']} --why ...")
+    if cmd != "new":
+        print(f"take it back: plane undo {out['id']} --why ...")
     return 0
 
 

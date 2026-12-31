@@ -382,8 +382,13 @@ test("a person's block is refused before anything is written", async () => {
 
 test("a page is not archived by this command yet, and says what to do instead", async () => {
   assert.match(await change("archive"), /400 a page cannot be archived .* write as its first line/);
-  assert.match(await undo(1), /400 a page cannot be archived/, "nor by taking back that it was made");
   assert.equal(rows.length, 1);
+});
+
+test("that something was made is not undone: others may have worked on it since", async () => {
+  for (thing of [{}, { kind: "item", html: "<p>one</p>", person: { text: false } }])
+    assert.match(await undo(1), /400 change 1 made it, .* close the work item and then archive it/);
+  assert.equal(asked.filter(([op]) => op === "change").length, 0);
 });
 
 test("two agents at once: one after the other, and nothing is lost", async () => {

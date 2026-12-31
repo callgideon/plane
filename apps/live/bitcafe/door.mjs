@@ -162,9 +162,13 @@ const ops = {
     const more = { verb: "undo", undoes: row.id, ...common(body) };
     const already = thing.later.find((r) => r.undoes === row.id);
     if (already) throw new Refused(`change ${row.id} is undone already, by change ${already.id}`);
+    if (row.verb === "new")
+      throw new Refused(
+        `change ${row.id} made it, and that is not undone: close the work item and then archive it (both can be undone); a page: ask a person to archive it in Plane`,
+        400
+      );
     if (row.state !== "done" || ["undo", "claim"].includes(row.verb))
       throw new Refused(`change ${row.id} cannot be undone: it is ${row.state === "done" ? "no change" : row.state}`);
-    if (row.verb === "new") return archive(who, thing, true, more);
     if (row.field === "archived") return archive(who, thing, false, more);
     if (row.field === "state")
       return ask(who, "change", {
