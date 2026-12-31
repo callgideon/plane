@@ -1,7 +1,7 @@
 # bitcafe's Plane fork: seams
 
 This is `callgideon/plane`: upstream [makeplane/plane](https://github.com/makeplane/plane) at the tag in `BASE`, plus our changes.
-Our code lives in folders named `bitcafe` (`bitcafe/`, `apps/api/bitcafe/`, `apps/web/bitcafe/`) and in `.github/workflows/bitcafe*.yml`.
+Our code lives in folders named `bitcafe` (`bitcafe/`, `apps/api/bitcafe/`, `apps/live/bitcafe/`, `apps/web/bitcafe/`) and in `.github/workflows/bitcafe*.yml`.
 An upstream file changes only at a seam listed below, by at most its budget of lines (added + removed).
 `python3 bitcafe/drift_check.py` enforces this in CI. To take a new upstream release, merge its tag, move `BASE`, and re-apply any seam that conflicts.
 
@@ -63,6 +63,20 @@ Only active project admins and members reach them; guests do not.
 
 Upstream's version task reads `Page.description`, which upstream itself renamed, so no page ever gets a version (makeplane/plane issue 10150). `apps/api/bitcafe/apps.py` gives the model that name back, and only while upstream has none.
 "Source code" in the bottom menu opens `/source-code`, which `bitcafe/proxy/Caddyfile` sends to `BITCAFE_SOURCE_URL`: the running commit's source, as section 13 of the AGPL asks of a changed version. Whoever deploys a release sets it to that commit; unset or empty, it is this repository.
+
+## Agents keep pages and work items
+
+An agent changes what agents wrote, and closes and archives their work items, by one command (`bitcafe/cli/plane`: read, set, after, before, append, new, close, archive, undo, settle, log). A person's words are only answered beside, nothing is ever deleted, and every change is logged and can be undone. In doubt it refuses, and the agent tries again later or asks.
+
+- **The door**, `apps/live/bitcafe/door.mjs`, takes `POST /keep/<workspace>` with the agent's `X-Api-Key`; the proxy's main listener passes it on, the gate does not. It runs from the live server's image as a second container, on the same network, with the name `pages`: `node bitcafe/door.mjs` in `/app/apps/live`, with this folder mounted at `/app/apps/live/bitcafe` (the image has only upstream's built server) and with `API_BASE_URL`, `LIVE_URL` (`ws://live:3000`) and `LIVE_SERVER_SECRET_KEY`. Run exactly one: for one page it does one change after the other. Where a container that fails stops the others, let a loop inside the container start the door again.
+- **The live server** gets the same mount and starts as `node --import ./apps/live/bitcafe/alone.mjs apps/live` in `/app`. `alone.mjs` tells the door, and only the door, whether anybody else has a page open, and lets nobody in meanwhile. Without it the door refuses what needs that answer. Run exactly one live server.
+- **A page** is changed in the open document, as one more client of the live server, so whoever has it open sees the change at once and keeps typing. While somebody has it open, or had it in the last two minutes (`ALONE_AFTER`, ms), only words inside a block change and blocks are added: another kind of block, a removed one and an undo that removes wait. Not seen: a browser that lost its connection longer ago, with words typed since.
+- **Done** means that the change is in Plane's database. If it is not there within `SAVED_WITHIN` (20 s), the change is `unsure`, and no agent changes that page until one has read it and said what stands there (`plane settle`).
+- **A page is not archived** by the command yet: a page that is archived takes no more words, and what somebody types at that very moment would be lost.
+- **A work item's text** is changed in the API. It is closed or archived only while no person has made it, changed it or put anything on it. That is read from Plane's own tables, from every one that points to work items, in the same transaction. Not every change leaves an author there before Plane's activity task has run, so `apps.py` also notes in `bitcafe_touched` that a person did something to a work item, at the moment when Plane hands that task over; to both, when it is about two (another parent, a relation). Not seen: a work item moved from one parent straight to another by a call of the API (Plane's own pages offer only those without a parent), for the parent it left.
+- **A block** (`blocks.mjs`) is a top-level part of the text. Its name is a hash of what it says, so a block that somebody changed is not found any more and the agent has to read again. It is an agent's only if the log says so and it is still unchanged; in doubt it is a person's. A list or a table is one block. The same words written by an agent and later by a person in the place of the agent's cannot be told apart.
+- **The log**, table `bitcafe_change` (`apps/api/bitcafe/changes.py`, whose first lines say how to read it and how to tell a person's change from an agent's): who, why, in which run, on what, and the whole text before and after. An agent sees the rows of what it may read today. That something was made is not undone: a work item is closed and archived instead. An undo is a change too; it needs exactly one block that is as the change left it, between the same two blocks.
+- **Pages from before the log** are a person's. `bitcafe_admin claim <workspace>` lists them with a hash of their text; `claim <workspace> <page>:<hash>...` says, after somebody has read them, that agents wrote them.
 
 ## Agent inbox and Channels
 

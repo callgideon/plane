@@ -8,7 +8,7 @@ cleanup() { docker rm -f "$id-caddy" "$id-echo" >/dev/null 2>&1 || true; docker 
 trap cleanup EXIT
 docker network create "$id" >/dev/null
 docker run -d --name "$id-echo" --network "$id" \
-  --network-alias api --network-alias web --network-alias space --network-alias admin --network-alias live \
+  --network-alias api --network-alias web --network-alias space --network-alias admin --network-alias live --network-alias pages \
   -v "$here/echo.py:/echo.py:ro" python:3.12-alpine python /echo.py >/dev/null
 # once with the address of the source set, once with it empty (then it is this repository)
 for source in https://source.example/tree/abc ""; do

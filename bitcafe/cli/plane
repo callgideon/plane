@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026-present Cambria Research and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""plane: agents keep pages and work items up to date.
+
+  plane read REF                          the text, block by block, each with its name and whose it is
+  plane set REF BLOCK TEXT --why WHY      put TEXT in the place of one block that an agent wrote
+  plane after|before REF BLOCK TEXT ...   add TEXT beside a block, also beside a person's
+  plane append REF TEXT ...               add TEXT at the end
+  plane new page|item PROJECT NAME [TEXT] ...
+  plane close ITEM [--state NAME] ...     close a work item
+  plane archive ITEM ...                  put a closed work item away (a page: not yet)
+  plane undo CHANGE|RUN ...               take back one change, or a run whole (not `new`: close and archive the item)
+  plane settle CHANGE done|failed ...     say whether an unsure change stands in the page, after you read it
+  plane log [REF] [--run RUN] [--by AGENT] [--change N] [-n 20]
+
+REF is a page's or work item's address or id, or a key such as ABC-12. TEXT is Markdown (--html: HTML); "-" reads it
+from standard input. A block's name changes with its words: when somebody changed it since you read it, `set` is
+refused; read it again. A person's words are never changed: answer them with `after`. Nothing is ever deleted.
+What takes a part of a page away (another kind of block, fewer lines, undo of something added) is refused while somebody
+else has the page open, and until two minutes after. An undo is refused when the block or a text right beside it is
+another one since. Refused is no error: do what it says, or try again later.
+Every change says why (--why). What one chat does without a pause of 30 minutes is one run (or name it: --run).
+
+Settings: PLANE_URL, PLANE_WORKSPACE, or both in the JSON file PLANE_CONFIG (/etc/bitcafe/plane.json) as "url" and
+"workspace". The key: PLANE_KEY_FILE, or the nearest plane.key in this folder or above it.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import urllib.error
+import urllib.request
+
+UNSURE = """change {0} is UNSURE: it was written, but Plane did not save it in time. No agent can change this page until you
+have read it again and said what stands there: plane settle {0} done|failed --why ..."""
+CHAT = ("T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")  # what an agent's chat is called in its shell
+
+
+def settings():
+    have = {"url": os.environ.get("PLANE_URL"), "workspace": os.environ.get("PLANE_WORKSPACE")}
+    path = pathlib.Path(os.environ.get("PLANE_CONFIG", "/etc/bitcafe/plane.json"))
+    if not all(have.values()) and path.exists():
+        have = {**json.loads(path.read_text()), **{k: v for k, v in have.items() if v}}
+    if not have.get("url") or not have.get("workspace"):
+        sys.exit("plane: set PLANE_URL and PLANE_WORKSPACE")
+    near = [pathlib.Path(os.environ["PLANE_KEY_FILE"])] if os.environ.get("PLANE_KEY_FILE") else []
+    here = pathlib.Path.cwd()
+    near += [d / "plane.key" for d in (here, *here.parents)]
+    key = next((p for p in near if p.is_file()), None)
+    if key is None:
+        sys.exit("plane: no plane.key here or above, and no PLANE_KEY_FILE")
+    return f"{have['url'].rstrip('/')}/keep/{have['workspace']}", key.read_text().strip()
+
+
+def call(**body):
+    url, key = settings()
+    data = json.dumps({k: v for k, v in body.items() if v is not None}).encode()
+    ask = urllib.request.Request(url, data, {"Content-Type": "application/json", "X-Api-Key": key})
+    try:
+        with urllib.request.urlopen(ask, timeout=120) as answer:
+            return json.load(answer), None
+    except urllib.error.HTTPError as e:
+        try:
+            return None, json.load(e).get("error") or f"error {e.code}"
+        except ValueError:
+            return None, f"error {e.code}"
+    except OSError as e:
+        return None, f"Plane does not answer: {e}"
+
+
+def must(**body):
+    out, error = call(**body)
+    if error:
+        sys.exit(f"plane: refused: {error}")
+    return out
+
+
+def show_text(page):
+    marks = [m for m in (page.get("key"), page.get("state"), "archived" if page["archived"] else None) if m]
+    print(f"{page['name']}  ({', '.join([page['kind'], *marks, page['id']])})\n")
+    if page.get("unsure"):
+        print(UNSURE.format(page["unsure"]) + "\n")
+    for b in page["blocks"]:
+        print(f"[{b['name']}] {'agent' if b['agent'] else 'PERSON: only answer beside it'}\n{b['text']}\n")
+
+
+def show_changes(changes, whole=False):
+    for c in changes:
+        end = f", undone by {c['undone_by']}" if c["undone_by"] else "" if c["state"] == "done" else f", {c['state']}"
+        what = f"undo of {c['undoes']}" if c["undoes"] else c["verb"]
+        print(f"{c['id']}  {c['at'][:16]}Z  {c['actor']}  {what}  {c['name']}{end}\n    why: {c['why']}  run: {c['run']}")
+        if whole:
+            print(f"--- before\n{c['before']}\n--- after\n{c['after']}")
+
+
+def undo(what, common):
+    if what.isdigit():
+        changes = [{"id": int(what)}]
+    else:
+        changes = must(op="log", run=what)["changes"]
+        changes = [c for c in changes if c["state"] == "done" and not c["undoes"] and not c["undone_by"]]
+        if not changes:
+            sys.exit(f"plane: nothing to undo in run {what}")
+    left = 0
+    for c in changes:  # the newest first
+        out, error = call(op="undo", change=c["id"], **common)
+        left += error is not None
+        if error:
+            print(f"change {c['id']}: NOT undone: {error}")
+        elif out["state"] == "unsure":
+            left += 1
+            print(f"change {c['id']}: not sure. " + UNSURE.format(out["id"]))
+        else:
+            print(f"change {c['id']}: undone, by change {out['id']}")
+    return 1 if left else 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog="plane", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+
+    def command(name, *args, changes=True):
+        c = sub.add_parser(name)
+        for a in args:
+            c.add_argument(a.strip("?"), nargs="?" if a.endswith("?") else None)
+        if {"text", "text?"} & set(args):
+            c.add_argument("--html", action="store_true", help="TEXT is HTML")
+        if changes:
+            c.add_argument("--why", required=True, help="one line for the log")
+            c.add_argument("--run", help="a name for this run")
+        return c
+
+    command("read", "ref", changes=False).add_argument("--html", action="store_true")
+    for name in ("set", "after", "before"):
+        command(name, "ref", "block", "text")
+    command("append", "ref", "text")
+    command("new", "kind", "project", "name", "text?")
+    command("close", "ref").add_argument("--state", help="its name, when it is not the project's first closed one")
+    command("archive", "ref")
+    command("undo", "what")
+    settle = command("settle", "change", "state")
+    settle.description = "CHANGE is its number, STATE is done or failed"
+    log = command("log", "ref?", changes=False)
+    log.add_argument("--run")
+    log.add_argument("--by")
+    log.add_argument("--change", type=int)
+    log.add_argument("-n", type=int, default=20)
+    a = vars(p.parse_args())
+    cmd = a.pop("cmd")
+    if cmd == "read":
+        return show_text(must(op="read", **a))
+    if cmd == "log":
+        a["limit"] = a.pop("n")
+        return show_changes(must(op="log", **a)["changes"], whole=bool(a["change"]))
+    chat = next((os.environ[k] for k in CHAT if os.environ.get(k)), "")
+    a["chat"] = hashlib.sha256(chat.encode()).hexdigest()[:8] if chat else None
+    if cmd == "undo":
+        return undo(a.pop("what"), a)
+    if cmd == "new" and a["kind"] not in ("page", "item"):
+        p.error("new page or new item")
+    if a.get("text") == "-":
+        a["text"] = sys.stdin.read()
+    if cmd == "settle" and not (a["change"].isdigit() and a["state"] in ("done", "failed")):
+        p.error("settle CHANGE done, or settle CHANGE failed")
+    if cmd == "settle":
+        a["change"] = int(a["change"])
+    out = must(op=cmd, **a)
+    if cmd == "settle":
+        print(f"change {out['id']} is {out['state']}")
+        return 0
+    if out["state"] == "unsure":
+        print(UNSURE.format(out["id"]))
+        return 1
+    print(f"done: change {out['id']} in run {out['run']}" + (f", {out.get('key') or out['entity']}" if cmd == "new" else ""))
+    if cmd != "new":
+        print(f"take it back: plane undo {out['id']} --why ...")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

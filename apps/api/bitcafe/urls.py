@@ -4,7 +4,7 @@
 
 from django.urls import path
 
-from bitcafe import views
+from bitcafe import changes, views
 
 P = "workspaces/<str:slug>/projects/<uuid:project_id>"
 urlpatterns = [
@@ -13,6 +13,7 @@ urlpatterns = [
     path("workspaces/<str:slug>/hub-links/", views.HubLinkLookup.as_view()),
     path(f"{P}/pages/", views.Pages.as_view()),
     path(f"{P}/pages/<uuid:page_id>/", views.PageDetail.as_view()),
+    path("workspaces/<str:slug>/keep/<str:op>/", changes.Keep.as_view()),
     path("workspaces/<str:slug>/bitcafe-hub/", views.HubSpaces.as_view()),
     path("workspaces/<str:slug>/bitcafe-hub/<str:op>/", views.HubOp.as_view()),
 ]

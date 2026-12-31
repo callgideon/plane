@@ -55,6 +55,8 @@
 	request_header -X-Bitcafe-Gate
 	request_header -Remote-*
 	import closed_auth
+	# the agents' door to pages and work items (apps/live/bitcafe); people change them in Plane itself
+	reverse_proxy /keep/* pages:3100
 	import plane_routes
 }
 

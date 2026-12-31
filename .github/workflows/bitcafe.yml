@@ -19,6 +19,7 @@ jobs:
       - run: git fetch --tags --force origin
       - run: python3 bitcafe/drift_check.py
       - run: python3 bitcafe/test_drift_check.py
+      - run: python3 bitcafe/cli/test_plane.py
 
   api-tests:
     runs-on: ubuntu-latest
@@ -66,6 +67,22 @@ jobs:
         env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", NODE_OPTIONS: "--max-old-space-size=4096" }
       - run: pnpm exec oxlint bitcafe && pnpm exec oxfmt --check bitcafe
         working-directory: apps/web
+
+  door:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --filter "live..."
+      - run: pnpm exec turbo run build --filter="live^..."
+        env: { TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1" }
+      - run: node --test --test-timeout=120000 bitcafe/*.test.mjs
+        working-directory: apps/live
+      - run: pnpm exec oxlint bitcafe && pnpm exec oxfmt --check bitcafe
+        working-directory: apps/live
 
   proxy:
     runs-on: ubuntu-latest
